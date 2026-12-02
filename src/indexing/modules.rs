@@ -326,7 +326,6 @@ pub fn is_ignored_rel(path: &str) -> bool {
         IGNORED_DIRS.contains(&part.to_ascii_lowercase().as_str())
             || part == ".DS_Store"
             || part.starts_with("codeinfo.sqlite3")
-            || part.starts_with("repo-knowledge-lite.sqlite3")
     })
 }
 

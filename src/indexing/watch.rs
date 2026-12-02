@@ -115,9 +115,7 @@ fn skip_path(root: &Path, path: &Path) -> bool {
         return true;
     }
     if let Some(name) = path.file_name().and_then(|name| name.to_str())
-        && (name == ".DS_Store"
-            || name.starts_with("codeinfo.sqlite3")
-            || name.starts_with("repo-knowledge-lite.sqlite3"))
+        && (name == ".DS_Store" || name.starts_with("codeinfo.sqlite3"))
     {
         return true;
     }
