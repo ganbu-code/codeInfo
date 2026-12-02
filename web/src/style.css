@@ -4825,3 +4825,42 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
 #review-view .review-verify-tests > summary,
 #review-view .review-verify-more > summary,
 #review-view .review-notes-inline > summary { font-size: 12px; }
+
+/* Review impact list: keep every affected route visible and make its drill-in affordance explicit. */
+#review-view .review-impact-compact .review-section-head { align-items: baseline; }
+#review-view .review-impact-compact .review-section-head .review-section-note { margin-left: auto; }
+#review-view .review-impact-compact .review-impact-line {
+  position: relative;
+  margin-top: 6px;
+  padding: 10px 104px 10px 12px;
+  border: 1px solid #e3ebe5;
+  border-radius: 8px;
+  background: #fff;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+#review-view .review-impact-compact .review-impact-line:hover {
+  border-color: #a9cbb5;
+  background: #f8fcf9;
+  box-shadow: 0 2px 8px rgba(31, 90, 57, .06);
+}
+#review-view .review-impact-compact .review-impact-line::after {
+  content: "查看链路 →";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  color: #28724d;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#review-view .review-impact-compact .review-impact-line:focus-visible {
+  outline: 3px solid rgba(20, 125, 82, .22);
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  #review-view .review-impact-compact .review-section-head { align-items: flex-start; flex-direction: column; }
+  #review-view .review-impact-compact .review-section-head .review-section-note { margin-left: 0; }
+  #review-view .review-impact-compact .review-impact-line { padding-right: 12px; }
+  #review-view .review-impact-compact .review-impact-line::after { position: static; display: block; margin-top: 7px; transform: none; }
+}

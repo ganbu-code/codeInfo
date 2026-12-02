@@ -7044,8 +7044,7 @@ function renderReviewConclusion(report: ReviewReport): HTMLElement {
   main.append(el("div", "review-conclusion-kicker", "影响判断"));
   main.append(el("h3", `review-conclusion-title ${conclusion.tone}`, conclusion.text));
   const flags = el("div", "review-conclusion-flags");
-  if (report.commit) flags.append(badge("Git Commit", "green"));
-  else if (report.session) {
+  if (!report.commit && report.session) {
     const watch = isWatchReview(report.session);
     flags.append(badge(watch ? "文件监听 · 未归因" : `第 ${report.session.turn || "—"} 轮`, watch ? "amber" : "blue"));
     if (!report.session.baseline_complete) flags.append(badge("基线不完整", "amber"));
@@ -7076,16 +7075,9 @@ function renderReviewConclusion(report: ReviewReport): HTMLElement {
 function renderReviewImpactCompact(report: ReviewReport): HTMLElement {
   const section = el("section", "review-section review-summary-block review-impact-compact");
   const entries = reviewImpactEntries(report);
-  const direct = entries.filter((entry) => (entry.relation || "indirect") === "direct").length;
-  const indirect = entries.filter((entry) => (entry.relation || "indirect") === "indirect").length;
   const head = el("div", "review-section-head");
   head.append(el("div", "review-section-title", entries.length ? `影响范围 · ${entries.length} 个入口` : "影响范围 · 入口未确认"));
-  if (entries.length) {
-    head.append(
-      badge(`直接 ${direct}`, direct ? "green" : ""),
-      badge(`间接 ${indirect}`, indirect ? "amber" : ""),
-    );
-  }
+  if (entries.length) head.append(el("span", "review-section-note", "点击入口查看完整链路与证据"));
   section.append(head);
 
   if (!entries.length) {
@@ -7100,10 +7092,12 @@ function renderReviewImpactCompact(report: ReviewReport): HTMLElement {
     return section;
   }
 
-  for (const entry of entries.slice(0, 3)) {
+  for (const entry of entries) {
     const flow = reviewEntryFlow(report, entry);
     const row = el("button", "review-impact-line");
     row.type = "button";
+    row.setAttribute("aria-label", `${entry.http_method} ${entry.route}，${reviewFeatureName(entry)}，${reviewTraceLabel(entry.relation || "indirect")}，点击查看链路和 Diff 证据`);
+    row.title = "查看此入口的主流程、变更节点与 Diff 证据";
     const headLine = el("span", "review-impact-line-head");
     headLine.append(
       el("span", `http-method method-${(entry.http_method || "get").toLowerCase()}`, entry.http_method || "HTTP"),
@@ -7122,9 +7116,6 @@ function renderReviewImpactCompact(report: ReviewReport): HTMLElement {
     row.onclick = () => openReviewEntry(entry);
     section.append(row);
   }
-  if (entries.length > 3) {
-    section.append(el("div", "review-more-line", `还有 ${entries.length - 3} 个入口未展开；打开“链路详情”查看完整关系。`));
-  }
   const more = el("button", "btn btn-compact review-more-button", "查看链路详情");
   more.type = "button";
   more.onclick = () => setReviewTab("impact");
@@ -7141,9 +7132,6 @@ function renderReviewRiskCompact(report: ReviewReport): HTMLElement {
   const verification = reviewVerificationStatus(report);
   const head = el("div", "review-section-head");
   head.append(el("div", "review-section-title", "风险与验证"));
-  if (risks.length) {
-    head.append(badge(`代码风险 ${risks.length}`, risks.some((risk) => risk.level === "high") ? "red" : "amber"));
-  }
   section.append(head);
   if (!risks.length) {
     section.append(el("div", "review-compact-hint is-clear", "未发现可定位风险"));
@@ -14345,7 +14333,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   const requestedHash = location.hash.replace("#", "");
   const requested = Number(params.get("repo"));
-  const last = Number(localStorage.getItem("codeinfo.activeRepo") || localStorage.getItem("rkl.activeRepo"));
+  const last = Number(localStorage.getItem("codeinfo.activeRepo"));
   const target = state.repos.find((repo) => repo.id === requested) ||
     state.repos.find((repo) => repo.id === last) ||
     (state.repos.length === 1 ? state.repos[0] : null);
