@@ -1,0 +1,541 @@
+//! JVM 模型：直接读取编译后的 `.class`，为 Java 链路提供类型、方法描述符、
+//! 字节码调用和源码行号证据。
+//!
+//! 这一层不替代 Java 源码前端：源码负责注解、字段和业务语义，JVM 模型负责
+//! 编译后才确定的类层级、接口实现和方法签名。
+
+use cafebabe::ClassAccessFlags;
+use cafebabe::attributes::AttributeData;
+use cafebabe::bytecode::Opcode;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmProject {
+    classes: HashMap<String, JvmClass>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmClass {
+    /// JVM 内部名转成点号后的名字；嵌套类 `Outer$Inner` 统一为 `Outer.Inner`。
+    pub name: String,
+    pub super_name: Option<String>,
+    pub interfaces: Vec<String>,
+    /// 相对于仓库根目录的 class 文件路径，例如 `module/target/classes/...class`。
+    pub class_file: String,
+    pub is_interface: bool,
+    pub methods: Vec<JvmMethod>,
+    pub fields: Vec<JvmField>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmMethod {
+    pub name: String,
+    /// JVM 方法描述符，例如 `(Ljava/lang/String;I)V`。
+    pub descriptor: String,
+    /// 给界面展示的可读签名，例如 `(String, int): void`。
+    pub signature: String,
+    pub line: usize,
+    pub is_static: bool,
+    pub max_stack: u16,
+    pub max_locals: u16,
+    pub calls: Vec<JvmCall>,
+    pub allocations: Vec<JvmAllocation>,
+    pub field_accesses: Vec<JvmFieldAccess>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmAllocation {
+    pub class_name: String,
+    pub line: usize,
+    pub opcode: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmFieldAccess {
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+    pub line: usize,
+    pub opcode: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmCall {
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+    pub line: usize,
+    pub opcode: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JvmField {
+    pub name: String,
+    pub descriptor: String,
+    pub signature: String,
+}
+
+impl JvmProject {
+    /// 扫描仓库内所有 `.class`。没有编译产物时返回空模型，链路会自动回退到源码。
+    pub fn from_root(root: &Path) -> Self {
+        let mut project = Self::default();
+        for path in collect_class_files(root) {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Some(class) = parse_class_robust(&bytes) else {
+                continue;
+            };
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let Some(parsed) = build_class(&class, &relative) else {
+                continue;
+            };
+            project.insert(parsed, relative.contains("test-classes"));
+        }
+        project
+    }
+
+    pub fn class(&self, fqn: &str) -> Option<&JvmClass> {
+        self.classes.get(&normalize_class_name(fqn))
+    }
+
+    pub fn method(&self, class: &str, name: &str, args: usize) -> Option<&JvmMethod> {
+        let class = self.class(class)?;
+        class
+            .methods
+            .iter()
+            .find(|method| method.name == name && param_count(&method.descriptor) == args)
+            .or_else(|| class.methods.iter().find(|method| method.name == name))
+    }
+
+    /// 找到接口/父类型的所有具体实现类。用于补全 Spring 接口注入和 MyBatis/Service 分派。
+    pub fn implementations(&self, parent: &str) -> Vec<&JvmClass> {
+        let parent = normalize_class_name(parent);
+        let mut out: Vec<&JvmClass> = self
+            .classes
+            .values()
+            .filter(|class| {
+                !class.is_interface && class.name != parent && self.is_subtype(&class.name, &parent)
+            })
+            .collect();
+        out.sort_by(|left, right| left.name.cmp(&right.name));
+        out
+    }
+
+    pub fn is_subtype(&self, child: &str, parent: &str) -> bool {
+        let mut visiting = HashSet::new();
+        self.is_subtype_inner(
+            &normalize_class_name(child),
+            &normalize_class_name(parent),
+            &mut visiting,
+        )
+    }
+
+    /// 遍历全部已加载的 class；调用方负责排序/分页，避免在 JVM 层绑定 UI 语义。
+    pub fn classes(&self) -> impl Iterator<Item = &JvmClass> {
+        self.classes.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.classes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.classes.is_empty()
+    }
+
+    fn is_subtype_inner(&self, child: &str, parent: &str, visiting: &mut HashSet<String>) -> bool {
+        if child == parent {
+            return true;
+        }
+        if !visiting.insert(child.to_string()) {
+            return false;
+        }
+        let Some(class) = self.classes.get(child) else {
+            return false;
+        };
+        if class
+            .super_name
+            .as_deref()
+            .is_some_and(|super_name| self.is_subtype_inner(super_name, parent, visiting))
+        {
+            return true;
+        }
+        let result = class
+            .interfaces
+            .iter()
+            .any(|interface| self.is_subtype_inner(interface, parent, visiting));
+        visiting.remove(child);
+        result
+    }
+
+    fn insert(&mut self, class: JvmClass, is_test: bool) {
+        if let Some(existing) = self.classes.get(&class.name) {
+            // 同一个类可能同时出现在 classes 和 test-classes，优先保留主代码。
+            let existing_is_test = existing.class_file.contains("test-classes");
+            if existing_is_test && !is_test {
+                // 用主代码替换测试产物。
+            } else {
+                return;
+            }
+        }
+        self.classes.insert(class.name.clone(), class);
+    }
+}
+
+fn parse_class_robust(bytes: &[u8]) -> Option<cafebabe::ClassFile<'_>> {
+    cafebabe::parse_class(bytes).ok().or_else(|| {
+        // 个别方法可能包含当前解析器不认识的字节码；至少保留类层级和方法签名。
+        let mut options = cafebabe::ParseOptions::default();
+        options.parse_bytecode(false);
+        cafebabe::parse_class_with_options(bytes, &options).ok()
+    })
+}
+
+fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmClass> {
+    let name = normalize_class_name(&class.this_class.to_string());
+    if name.is_empty() {
+        return None;
+    }
+    let super_name = class
+        .super_class
+        .as_ref()
+        .map(|name| name.to_string())
+        .filter(|name| name != "java/lang/Object")
+        .map(|name| normalize_class_name(&name));
+    let interfaces = class
+        .interfaces
+        .iter()
+        .map(|name| normalize_class_name(&name.to_string()))
+        .collect::<Vec<_>>();
+    let fields = class
+        .fields
+        .iter()
+        .map(|field| JvmField {
+            name: field.name.to_string(),
+            descriptor: field.descriptor.to_string(),
+            signature: descriptor_to_signature(&field.descriptor.to_string()),
+        })
+        .collect();
+    let methods = class
+        .methods
+        .iter()
+        .filter_map(parse_method)
+        .collect::<Vec<_>>();
+    Some(JvmClass {
+        name,
+        super_name,
+        interfaces,
+        class_file: class_file.to_string(),
+        is_interface: class.access_flags.contains(ClassAccessFlags::INTERFACE),
+        methods,
+        fields,
+    })
+}
+
+fn parse_method(method: &cafebabe::MethodInfo<'_>) -> Option<JvmMethod> {
+    let name = method.name.to_string();
+    if name == "<clinit>" || name == "<init>" {
+        return None;
+    }
+    let descriptor = method.descriptor.to_string();
+    let mut calls = Vec::new();
+    let mut allocations = Vec::new();
+    let mut field_accesses = Vec::new();
+    let mut max_stack = 0;
+    let mut max_locals = 0;
+    let mut line = 0usize;
+    for attribute in &method.attributes {
+        let AttributeData::Code(code) = &attribute.data else {
+            continue;
+        };
+        let mut line_table: Vec<(u16, u16)> = code
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.data {
+                AttributeData::LineNumberTable(entries) => Some(
+                    entries
+                        .iter()
+                        .map(|entry| (entry.start_pc, entry.line_number))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        line_table.sort_unstable();
+        if line == 0
+            && let Some((_, first)) = line_table.first()
+        {
+            line = usize::from(*first);
+        }
+        max_stack = code.max_stack;
+        max_locals = code.max_locals;
+        let Some(bytecode) = &code.bytecode else {
+            continue;
+        };
+        for (pc, opcode) in &bytecode.opcodes {
+            let at_line = line_for_pc(&line_table, *pc);
+            if let Opcode::New(class_name) = opcode {
+                allocations.push(JvmAllocation {
+                    class_name: normalize_class_name(class_name.as_ref()),
+                    line: at_line,
+                    opcode: "new".to_string(),
+                });
+            }
+            match opcode {
+                Opcode::Invokevirtual(reference) => {
+                    push_call(&mut calls, reference, "virtual", at_line);
+                }
+                Opcode::Invokespecial(reference) => {
+                    push_call(&mut calls, reference, "special", at_line);
+                }
+                Opcode::Invokestatic(reference) => {
+                    push_call(&mut calls, reference, "static", at_line);
+                }
+                Opcode::Invokeinterface(reference, _) => {
+                    push_call(&mut calls, reference, "interface", at_line);
+                }
+                Opcode::Getfield(reference) => {
+                    push_field(&mut field_accesses, reference, "getfield", at_line)
+                }
+                Opcode::Getstatic(reference) => {
+                    push_field(&mut field_accesses, reference, "getstatic", at_line)
+                }
+                Opcode::Putfield(reference) => {
+                    push_field(&mut field_accesses, reference, "putfield", at_line)
+                }
+                Opcode::Putstatic(reference) => {
+                    push_field(&mut field_accesses, reference, "putstatic", at_line)
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(JvmMethod {
+        name,
+        signature: descriptor_to_signature(&descriptor),
+        descriptor,
+        line,
+        is_static: method
+            .access_flags
+            .contains(cafebabe::MethodAccessFlags::STATIC),
+        max_stack,
+        max_locals,
+        calls,
+        allocations,
+        field_accesses,
+    })
+}
+
+fn push_call(
+    calls: &mut Vec<JvmCall>,
+    reference: &cafebabe::constant_pool::MemberRef<'_>,
+    kind: &str,
+    line: usize,
+) {
+    let name = reference.name_and_type.name.to_string();
+    if name.starts_with('<') {
+        return;
+    }
+    calls.push(JvmCall {
+        owner: normalize_class_name(reference.class_name.as_ref()),
+        name,
+        descriptor: reference.name_and_type.descriptor.to_string(),
+        line,
+        opcode: kind.to_string(),
+    });
+}
+
+fn push_field(
+    fields: &mut Vec<JvmFieldAccess>,
+    reference: &cafebabe::constant_pool::MemberRef<'_>,
+    opcode: &str,
+    line: usize,
+) {
+    fields.push(JvmFieldAccess {
+        owner: normalize_class_name(reference.class_name.as_ref()),
+        name: reference.name_and_type.name.to_string(),
+        descriptor: reference.name_and_type.descriptor.to_string(),
+        line,
+        opcode: opcode.to_string(),
+    });
+}
+
+fn line_for_pc(line_table: &[(u16, u16)], pc: usize) -> usize {
+    line_table
+        .iter()
+        .rev()
+        .find(|(start, _)| usize::from(*start) <= pc)
+        .map(|(_, line)| usize::from(*line))
+        .unwrap_or(0)
+}
+
+fn collect_class_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(
+                    name.as_ref(),
+                    ".git" | ".idea" | ".gradle" | "node_modules" | ".mvn"
+                ) {
+                    continue;
+                }
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "class")
+            {
+                out.push(path);
+                if out.len() >= 100_000 {
+                    return out;
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn normalize_class_name(raw: &str) -> String {
+    raw.replace(['/', '$'], ".")
+}
+
+pub(crate) fn param_count(descriptor: &str) -> usize {
+    descriptor
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .map(|(params, _)| descriptor_types(params).len())
+        .unwrap_or(0)
+}
+
+fn descriptor_to_signature(descriptor: &str) -> String {
+    if let Some((params, returns)) = descriptor
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+    {
+        let params = descriptor_types(params)
+            .into_iter()
+            .map(type_name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("({params}): {}", type_name(returns))
+    } else {
+        type_name(descriptor)
+    }
+}
+
+fn descriptor_types(mut text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    while !text.is_empty() {
+        let Some(end) = type_end(text) else {
+            break;
+        };
+        out.push(&text[..end]);
+        text = &text[end..];
+    }
+    out
+}
+
+fn type_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'[' {
+        return type_end(&text[1..]).map(|end| end + 1);
+    }
+    if bytes[0] == b'L' {
+        return text.find(';').map(|end| end + 1);
+    }
+    Some(1)
+}
+
+fn type_name(text: &str) -> String {
+    if let Some(inner) = text.strip_prefix('[') {
+        return format!("{}[]", type_name(inner));
+    }
+    match text {
+        "V" => "void".to_string(),
+        "Z" => "boolean".to_string(),
+        "B" => "byte".to_string(),
+        "C" => "char".to_string(),
+        "S" => "short".to_string(),
+        "I" => "int".to_string(),
+        "J" => "long".to_string(),
+        "F" => "float".to_string(),
+        "D" => "double".to_string(),
+        value if value.starts_with('L') && value.ends_with(';') => {
+            let name = value[1..value.len() - 1].replace('/', ".");
+            name.strip_prefix("java.lang.").unwrap_or(&name).to_string()
+        }
+        value => value.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_method_descriptors() {
+        assert_eq!(
+            descriptor_to_signature("(Ljava/lang/String;I)V"),
+            "(String, int): void"
+        );
+        assert_eq!(
+            descriptor_to_signature("([Ljava/lang/String;)Ljava/util/List;"),
+            "(String[]): java.util.List"
+        );
+        assert_eq!(param_count("(Ljava/lang/String;I)V"), 2);
+        assert_eq!(param_count("()V"), 0);
+    }
+
+    #[test]
+    fn normalizes_nested_class_names() {
+        assert_eq!(
+            normalize_class_name("com/acme/Outer$Inner"),
+            "com.acme.Outer.Inner"
+        );
+    }
+
+    #[test]
+    fn resolves_interface_implementations() {
+        let mut project = JvmProject::default();
+        for (name, super_name, interfaces) in [
+            ("com.acme.Service", None, vec![]),
+            ("com.acme.ServiceImpl", None, vec!["com.acme.Service"]),
+            ("com.acme.Child", Some("com.acme.ServiceImpl"), vec![]),
+        ] {
+            project.classes.insert(
+                name.to_string(),
+                JvmClass {
+                    name: name.to_string(),
+                    super_name: super_name.map(str::to_string),
+                    interfaces: interfaces.into_iter().map(str::to_string).collect(),
+                    ..Default::default()
+                },
+            );
+        }
+        let implementations = project.implementations("com.acme.Service");
+        assert_eq!(
+            implementations
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["com.acme.Child", "com.acme.ServiceImpl"]
+        );
+    }
+}

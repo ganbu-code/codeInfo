@@ -1,0 +1,16 @@
+{
+  "name": "codeinfo-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && npm run bundle",
+    "typecheck": "tsc --noEmit",
+    "bundle": "esbuild web/src/main.ts --bundle --minify --format=iife --target=es2020 --outfile=web/dist/app.js && esbuild web/src/style.css --bundle --minify --outfile=web/dist/style.css",
+    "watch": "esbuild web/src/main.ts --bundle --format=iife --target=es2020 --outfile=web/dist/app.js --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,11 @@
+# 追加到 ~/.dsh/profiles/<profile>/cordis.patch.yml
+# 必须是 insert 结构；直接写顶层 - id/name 会被当成 override。
+- insert:
+    - id: codeinfo-dsh-hooks
+      name: "dsh-codeinfo-hooks"
+      config:
+        endpoint: "http://127.0.0.1:4317/api/dsh/events"
+        # 可选：cwd 不能对齐仓库时，固定归属仓库 id
+        # repositoryId: 1
+        # 可选：预留 Bearer token；当前 codeInfo 默认不校验
+        # token: ""

@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>codeInfo · 工程知识层</title>
+<link rel="icon" type="image/png" href="/favicon.png?v=0.44.6-mark">
+<link rel="stylesheet" href="/style.css?v=0.44.6">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="首页">
+      <img class="brand-logo" src="/logo.svg?v=0.32.0" alt="" width="640" height="360">
+    </a>
+
+    <nav class="nav-group" aria-label="主导航">
+      <div class="nav-label">仓库</div>
+      <a class="nav-item active" href="#project-map" data-nav="project-map"><span class="nav-icon">◫</span>项目地图</a>
+      <a class="nav-item" href="#features" data-nav="features"><span class="nav-icon">❖</span>功能链路</a>
+      <a class="nav-item" href="#review" data-nav="review"><span class="nav-icon">↻</span>代码审阅</a>
+      <a class="nav-item" href="#structure" data-nav="structure"><span class="nav-icon">▦</span>工程结构</a>
+    </nav>
+
+    <div class="sidebar-tools">
+      <button id="sidebar-manage" class="nav-item nav-button" data-nav="repos" type="button"><span class="nav-icon">▤</span>管理仓库</button>
+      <button id="sidebar-settings" class="nav-item nav-button" data-nav="dsh-setup" type="button"><span class="nav-icon">⇄</span>自动接入</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div id="repo-switcher" class="repo-switcher">
+          <button id="repo-switcher-btn" class="repo-switch-btn" type="button" aria-expanded="false" aria-haspopup="menu">
+            <span class="repo-switch-mark">◧</span>
+            <span class="repo-switch-copy">
+              <b id="current-repo-name">选择仓库</b>
+              <small id="current-repo-meta">本机 · 本地索引</small>
+            </span>
+            <span class="repo-switch-caret">⌄</span>
+          </button>
+          <div id="repo-menu" class="repo-menu" role="menu" hidden>
+            <div class="repo-menu-head"><span>切换仓库</span><button id="repo-manage-open" type="button">管理</button></div>
+            <div id="repo-menu-list" class="repo-menu-list"></div>
+            <button id="repo-add-open" class="repo-menu-action" type="button">＋ 添加 / 发现仓库</button>
+          </div>
+        </div>
+        <span class="topbar-divider"></span>
+        <div class="crumb"><strong id="crumb">项目地图</strong></div>
+      </div>
+      <div class="topbar-meta">
+        <span id="topbar-branch" class="branch-pill">分支 —</span>
+        <span id="topbar-upstream" class="upstream-pill">未关联上游</span>
+      </div>
+    </header>
+
+    <div class="content">
+      <section id="overview" class="hero">
+        <div class="hero-copy">
+          <h1>把仓库变成一张<br><em>可查询的功能地图</em></h1>
+          <p>从 HTTP 入口出发，沿 Controller、Service、Mapper 追到数据表；JVM 模型补全编译后的签名与接口实现。</p>
+        </div>
+        <div class="add-card discover-hero">
+          <div class="discover-hero-head">
+            <span class="field-label">本机仓库</span>
+            <span id="discover-hero-badge" class="badge">自动发现</span>
+          </div>
+          <div class="discover-hero-title">不用输入路径</div>
+          <p class="discover-hero-copy">启动时自动扫描常见开发目录，识别 Git、Maven、Gradle、Node、Python、Rust 等工程根目录。</p>
+          <button id="discover-hero-btn" class="btn btn-primary" type="button">查看发现的仓库</button>
+          <div class="add-hint">只读目录与工程标记 · 不修改源码 · 不访问远端</div>
+        </div>
+      </section>
+
+      <section id="repos" class="panel view-panel active">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">已登记仓库</h2>
+            <div class="panel-hint">打开仓库查看模块；修改文件后无需手动重扫。</div>
+          </div>
+          <span id="repo-count" class="muted"></span>
+        </div>
+        <div id="repo-list" class="repo-list">
+          <div class="empty">正在读取仓库列表…</div>
+        </div>
+
+        <div class="discover-panel">
+          <div class="discover-panel-head">
+            <div>
+              <h3 class="discover-panel-title">自动发现的本机仓库</h3>
+              <div id="discover-summary" class="discover-summary">启动时自动扫描常见目录…</div>
+            </div>
+            <button id="discover-refresh" class="btn" type="button">重新扫描</button>
+          </div>
+          <div id="discover-list" class="discover-list">
+            <div class="empty">正在扫描常见开发目录…</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="dsh-setup" class="panel view-panel setup-page">
+        <div class="setup-page-head">
+          <div>
+            <h2 class="panel-title">自动接入</h2>
+            <p class="setup-page-sub">接上正在用的编码 Agent，让每轮改动自动进入审阅。</p>
+          </div>
+          <span id="setup-health" class="badge">检查中</span>
+        </div>
+
+        <div id="setup-agents" class="setup-agents">
+          <div class="empty">正在检测本机 Agent…</div>
+        </div>
+
+        <div id="setup-result" class="setup-auto-result" hidden></div>
+
+        <div class="setup-foot">
+          <span>只写入本机配置和归一化操作摘要，不发送文件内容。</span>
+          <button id="setup-refresh" class="btn btn-compact" type="button">重新检测</button>
+        </div>
+      </section>
+
+      <section id="results" class="results" hidden>
+        <section id="catalog" class="panel view-panel panel-catalog">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">功能地图</h2>
+              <div class="panel-hint">先按业务功能读，而不是按 Controller 读：每个功能先给主入口、说明和涉及的 MQ/表/缓存，再点进一条“入口 → 业务 → 消息/消费者 → 数据库/缓存 → 终止”的主流程。方法明细、分支和拓扑默认折叠。</div>
+            </div>
+            <span id="catalog-count" class="muted"></span>
+          </div>
+          <div class="catalog-toolbar">
+            <input id="catalog-search" class="search-input" placeholder="搜索业务功能 / Controller / 路径" autocomplete="off" spellcheck="false">
+            <span class="catalog-toolbar-hint">业务名来自 @Tag、入口语义或人工重命名；无法确认时保留 Controller 名</span>
+          </div>
+          <div class="catalog-layout">
+            <aside class="catalog-side">
+              <div id="catalog-list" class="catalog-list">
+                <div class="empty">打开仓库后生成业务功能目录。</div>
+              </div>
+            </aside>
+            <div id="catalog-detail" class="catalog-detail">
+              <div class="catalog-empty">
+                <div class="catalog-empty-mark">❖</div>
+                <b>选择左侧业务功能</b>
+                <p>点开后先读一条从请求入口到数据库/缓存的主流程；请求参数、方法明细和完整拓扑按需展开。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="brief" class="panel view-panel panel-brief">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">工程导读</h2>
+              <div class="panel-hint">先回答“有哪些业务域、数据表、从哪里开始读”，再进入链路和源码。</div>
+            </div>
+            <span id="brief-count" class="muted"></span>
+          </div>
+          <div id="brief-summary" class="brief-summary"></div>
+          <div class="brief-layout">
+            <div class="brief-column">
+              <div class="brief-section-head">
+                <span>业务域</span>
+                <small>按入口功能聚合</small>
+              </div>
+              <div id="brief-domains" class="brief-domains">
+                <div class="empty">打开仓库后生成工程导读。</div>
+              </div>
+            </div>
+            <div class="brief-column">
+              <div class="brief-section-head">
+                <span>数据资产</span>
+                <small>实体 → 表 ← Mapper</small>
+              </div>
+              <div id="brief-tables" class="brief-tables">
+                <div class="empty">正在扫描实体和表名…</div>
+              </div>
+            </div>
+          </div>
+          <div class="brief-reading-wrap">
+            <div class="brief-section-head">
+              <span>建议阅读路线</span>
+              <small>从业务入口开始，不先读全部源码</small>
+            </div>
+            <div id="brief-reading" class="brief-reading"></div>
+          </div>
+        </section>
+
+        <section id="runtime" class="panel view-panel panel-runtime">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">运行时装配</h2>
+              <div class="panel-hint">谁启动、装配了什么、由什么触发、连了哪些外部服务。配置只展示键名，不展示值。</div>
+            </div>
+            <span id="runtime-count" class="muted"></span>
+          </div>
+          <div id="runtime-summary" class="runtime-summary"></div>
+          <div class="brief-section-head"><span>中间件使用</span><small>配置键 + 代码使用证据</small></div>
+          <div id="runtime-middleware" class="runtime-middleware"></div>
+          <div class="runtime-layout">
+            <div class="runtime-column">
+              <div class="brief-section-head"><span>启动与装配</span><small>启动类 / Bean / 触发器 / 客户端</small></div>
+              <div id="runtime-apps" class="runtime-apps"></div>
+              <div id="runtime-assembly" class="runtime-assembly"></div>
+            </div>
+            <div class="runtime-column">
+              <div class="brief-section-head"><span>配置分组</span><small>application / bootstrap</small></div>
+              <div id="runtime-files" class="runtime-files"></div>
+              <div id="runtime-groups" class="runtime-groups"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="jvm" class="panel view-panel panel-jvm">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">JVM 模型</h2>
+              <div class="panel-hint">类结构 + 执行推演：读取编译后的 .class，推演方法调用时的栈帧、堆对象和元空间变化；不执行应用。</div>
+            </div>
+            <span id="jvm-count" class="muted"></span>
+          </div>
+          <div class="jvm-tabs" role="tablist">
+            <button id="jvm-tab-classes" class="jvm-tab active" type="button" role="tab">类结构</button>
+            <button id="jvm-tab-execution" class="jvm-tab" type="button" role="tab">执行推演</button>
+          </div>
+          <div id="jvm-classes-view">
+          <div id="jvm-summary" class="jvm-model-summary"></div>
+          <div class="jvm-model-layout">
+            <div class="jvm-classes-pane">
+              <div class="jvm-search-row">
+                <input id="jvm-search" class="search-input" placeholder="搜索类名、包名、父类或 class 文件">
+                <button id="jvm-refresh" class="btn" type="button">刷新</button>
+              </div>
+              <div class="jvm-view-toggle">
+                <button id="jvm-view-tree" class="jvm-view-btn active" type="button">包树</button>
+                <button id="jvm-view-list" class="jvm-view-btn" type="button">平铺</button>
+                <span id="jvm-tree-count" class="jvm-tree-count"></span>
+              </div>
+              <div id="jvm-class-list" class="jvm-class-list">
+                <div class="empty">打开仓库后加载 JVM class…</div>
+              </div>
+              <button id="jvm-more" class="btn load-more" type="button" hidden>加载更多</button>
+            </div>
+            <div id="jvm-class-detail" class="jvm-class-detail">
+              <div class="empty">选择左侧 class，查看它的层级、字段和方法。</div>
+            </div>
+          </div>
+          </div>
+          <div id="jvm-execution-view" hidden>
+            <div class="jvm-exec-head">
+              <div>
+                <h3 class="jvm-exec-title">调用方法时，JVM 预计怎么变</h3>
+                <p class="jvm-exec-sub">选择入口，按字节码和调用链推演栈帧、堆对象、元空间类加载；不执行方法。</p>
+              </div>
+              <div class="jvm-exec-controls">
+                <select id="jvm-trace-entry" class="search-input" aria-label="选择推演入口"></select>
+                <button id="jvm-trace-run" class="btn btn-primary" type="button">推演</button>
+              </div>
+            </div>
+            <div id="jvm-trace-status" class="jvm-exec-status"></div>
+            <div id="jvm-trace-view" class="jvm-trace-view">
+              <div class="empty">选择入口后开始推演。</div>
+            </div>
+          </div>
+        </section>
+
+        <div id="chains" class="panel view-panel panel-chain flow-page">
+          <div class="flow-page-head">
+            <div class="flow-page-title">
+              <h2 class="panel-title">入口与主流程</h2>
+              <div class="panel-hint">沿一个功能从 HTTP 入口逐层读懂 Controller、Service、运行时组件与数据访问。每个关系都保留静态证据与置信度。</div>
+            </div>
+            <div class="flow-page-meta">
+              <button id="entry-switcher" class="flow-entry-switcher" type="button" aria-expanded="false">切换入口</button>
+              <span id="entries-count" class="muted"></span>
+              <span class="flow-local">本地 · 仅静态分析</span>
+            </div>
+          </div>
+          <div id="flow-layout" class="flow-layout is-rail-collapsed">
+            <aside id="flow-rail" class="flow-rail" aria-label="功能入口">
+              <div class="flow-rail-head">
+                <div>
+                  <b>功能入口</b>
+                  <span>选一条 API 开始读</span>
+                </div>
+                <button id="entry-rail-toggle" class="flow-icon-btn" type="button" title="收起入口列表" aria-expanded="true">收起</button>
+              </div>
+              <div class="flow-rail-tools">
+                <input id="entry-search" class="search-input" placeholder="搜索路由、Controller、功能名">
+                <select id="entry-feature" class="feature-select" aria-label="按功能过滤"></select>
+              </div>
+              <div id="entry-list" class="entry-list" aria-live="polite">
+                <div class="empty">正在解析 Java/Spring 入口…</div>
+              </div>
+            </aside>
+            <div id="chain-view" class="chain-view flow-main">
+              <div class="flow-empty">
+                <div class="flow-empty-title">选择一个功能入口</div>
+                <div class="flow-empty-text">从“切换入口”按路由或功能过滤；选中后这里会画出当前功能的入口、业务路径和数据访问。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="modules" class="panel view-panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">代码模块</h2>
+              <div class="panel-hint">按目录/构件归组的代码导航；功能语义请看上方“功能链路”。</div>
+            </div>
+            <span id="modules-count" class="muted"></span>
+          </div>
+          <div class="toolbar">
+            <input id="module-search" class="search-input" placeholder="筛选模块名称或路径">
+            <span class="toolbar-note">只加载模块摘要，详情按需获取</span>
+          </div>
+          <div id="module-grid" class="module-grid"></div>
+        </div>
+
+        <div id="module-detail" class="panel module-detail" hidden>
+          <div class="detail-head">
+            <div>
+              <div id="detail-title" class="detail-title">模块详情</div>
+              <div id="detail-evidence" class="detail-evidence"></div>
+              <div id="detail-stats" class="badges"></div>
+            </div>
+            <button id="detail-close" class="btn">收起</button>
+          </div>
+          <div id="detail-tabs" class="tabs"></div>
+          <div id="detail-body" class="detail-body"></div>
+        </div>
+
+        <div id="overview-details" class="app-view project-map">
+          <div class="page-head map-head">
+            <div>
+              <h1 id="map-title" class="page-title">项目地图</h1>
+              <p id="map-summary" class="page-subtitle">仓库结构、最近提交和工程概况。</p>
+            </div>
+            <div class="page-head-actions">
+              <span id="map-branch" class="branch-pill">分支 —</span>
+              <button id="rescan-btn" class="btn" type="button">重新扫描</button>
+            </div>
+          </div>
+          <div id="repo-head" class="repo-head map-repo-head">
+            <div class="repo-identity">
+              <div id="repo-name" class="repo-title">仓库</div>
+              <div id="repo-path" class="repo-path"></div>
+              <div id="repo-badges" class="badges"></div>
+            </div>
+            <div class="repo-actions">
+              <button id="delete-btn" class="btn btn-danger" type="button">移除仓库</button>
+            </div>
+            <div id="scan-status" class="scan-status"></div>
+          </div>
+          <div id="metrics" class="metrics map-metrics"></div>
+
+          <div class="map-top-grid">
+            <section class="panel map-git-panel">
+              <div class="map-panel-head">
+                <div><h2>提交与分支</h2></div>
+                <div class="map-git-actions">
+                  <details id="git-branch-filter" class="branch-filter">
+                    <summary><span id="branch-filter-label">全部分支</span><span class="branch-filter-caret">⌄</span></summary>
+                    <div id="branch-filter-options" class="branch-filter-options"></div>
+                  </details>
+                  <span id="git-state-badge" class="badge">读取中</span>
+                </div>
+              </div>
+              <div id="git-map" class="git-map">
+                <div class="loading">正在读取本机 Git 历史…</div>
+              </div>
+              <div id="commit-detail" class="commit-detail" hidden></div>
+            </section>
+            <section class="panel map-today-panel">
+              <div class="map-panel-head">
+                <div><h2>今日提交</h2></div>
+                <span id="today-count" class="badge">—</span>
+              </div>
+              <div id="today-commits" class="today-commits">
+                <div class="loading">正在读取今日提交…</div>
+              </div>
+            </section>
+          </div>
+
+          <div class="map-profile-grid">
+            <section class="panel map-modules-panel">
+              <div class="map-panel-head"><div><h2>功能模块分布</h2></div></div>
+              <div id="map-modules" class="map-modules"><div class="loading">正在归纳功能模块…</div></div>
+            </section>
+            <section class="panel map-composition-panel">
+              <div class="map-panel-head"><div><h2>工程构成</h2></div></div>
+              <div class="map-composition">
+                <details class="map-composition-block" open>
+                  <summary><span>语言构成</span><small id="language-count"></small></summary>
+                  <div id="languages"></div>
+                </details>
+                <details class="map-composition-block">
+                  <summary><span>构建与配置</span><small id="config-count"></small></summary>
+                  <div id="configs"></div>
+                </details>
+                <details class="map-composition-block">
+                  <summary><span>目录结构</span><small id="dir-count"></small></summary>
+                  <div id="dirs"></div>
+                </details>
+              </div>
+            </section>
+            <section class="panel map-runtime-panel">
+              <div class="map-panel-head"><div><h2>中间件与配置</h2></div></div>
+              <div id="map-runtime" class="map-runtime"><div class="loading">正在读取运行时装配…</div></div>
+            </section>
+          </div>
+
+          <section class="panel map-contributors-panel">
+            <div class="map-panel-head"><div><h2>贡献者与提交活动</h2></div><span class="muted">最近最多 1,000 次提交</span></div>
+            <div class="map-contributors-grid">
+              <div id="contributors"></div>
+              <div><div id="activity"></div><div id="git-note" class="git-note"></div></div>
+            </div>
+          </section>
+        </div>
+
+        <div id="features" class="app-view">
+          <div class="view-page-head">
+            <div><h1>功能链路</h1><p>从业务功能进入，沿入口、Controller、Service、消息与数据落点读懂一条主流程。</p></div>
+          </div>
+          <div class="view-tabs" role="tablist" aria-label="功能链路视图">
+            <button class="view-tab active" type="button" data-feature-tab="catalog">功能地图</button>
+            <button class="view-tab" type="button" data-feature-tab="chains">链路工作台</button>
+            <span class="view-tab-note">业务功能 → 入口 → 流程 → 数据落点</span>
+          </div>
+          <div id="feature-pane-catalog" class="subview feature-pane active"></div>
+          <div id="feature-pane-chains" class="subview feature-pane"></div>
+        </div>
+
+        <div id="review" class="app-view">
+          <div class="view-page-head">
+            <div><h1>代码审阅</h1><p>先看代码事实，再看静态分析推断的业务影响；两者不混为一谈。</p></div>
+          </div>
+          <div class="view-tabs" role="tablist" aria-label="代码审阅视图">
+            <button class="view-tab active" type="button" data-review-tab="changes">代码变更</button>
+            <button class="view-tab" type="button" data-review-tab="impact">链路详情</button>
+            <span class="view-tab-note">代码事实与推断影响分开呈现</span>
+          </div>
+          <div id="review-pane-changes" class="subview review-pane active"></div>
+          <div id="review-pane-impact" class="subview review-pane">
+            <div id="review-impact-summary" class="review-impact-summary"></div>
+          </div>
+        </div>
+
+        <div id="structure" class="app-view">
+          <div class="view-page-head">
+            <div><h1>工程结构</h1><p>运行装配、数据资源、JVM 模型和配置来源，默认只展开关键关系。</p></div>
+          </div>
+          <div class="view-tabs" role="tablist" aria-label="工程结构视图">
+            <button class="view-tab active" type="button" data-structure-tab="runtime">运行装配</button>
+            <button class="view-tab" type="button" data-structure-tab="database">数据资源</button>
+            <button class="view-tab" type="button" data-structure-tab="jvm">JVM 模型</button>
+            <button class="view-tab" type="button" data-structure-tab="config">配置管理</button>
+          </div>
+          <div id="structure-pane-runtime" class="subview structure-pane active"></div>
+          <div id="structure-pane-database" class="subview structure-pane"></div>
+          <div id="structure-pane-jvm" class="subview structure-pane"></div>
+          <div id="structure-pane-config" class="subview structure-pane">
+            <section class="panel">
+              <div class="panel-head">
+                <div><h2 class="panel-title">配置管理</h2><div class="panel-hint">Nacos、YAML 等配置来源、键分组和关联服务；只展示键名，不展示值。</div></div>
+                <span id="structure-config-count" class="muted"></span>
+              </div>
+              <div id="structure-config-summary" class="structure-config-summary"></div>
+              <div id="structure-config-body" class="structure-config-layout"></div>
+            </section>
+          </div>
+        </div>
+
+        <section id="database" class="panel view-panel panel-database">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">数据库</h2>
+              <div class="panel-hint">实体字段、主键、版本/逻辑删除和实体关系；来自源码与注解，不是数据库 DDL。</div>
+            </div>
+            <span id="db-count" class="muted"></span>
+          </div>
+          <div class="toolbar">
+            <input id="db-search" class="search-input" placeholder="搜索表名、实体、Mapper、字段">
+            <span class="toolbar-note">点击表查看字段和关系</span>
+          </div>
+          <div class="db-layout">
+            <div id="db-list" class="db-list"><div class="loading">正在加载表结构…</div></div>
+            <div id="db-detail" class="db-detail"><div class="empty">选择左侧表查看字段。</div></div>
+          </div>
+        </section>
+
+        <section id="impact" class="panel view-panel panel-impact">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">变更影响</h2>
+              <div class="panel-hint">当前链路涉及的源码最近改了什么、有哪些测试可以回归。</div>
+            </div>
+            <button id="impact-refresh" class="btn" type="button">刷新</button>
+          </div>
+          <div id="impact-view" class="impact-view">
+            <div class="empty">先在“功能链路”选择一个入口。</div>
+          </div>
+        </section>
+
+        <div id="changes" class="panel view-panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">代码变更</h2>
+              <div class="panel-hint">先看影响范围与验证建议，再按需展开代码 Diff 和 Agent 工具明细；静态推断与运行事实分开标注。</div>
+            </div>
+            <span id="live-badge" class="badge">未监听</span>
+          </div>
+          <section id="review-panel" class="review-shell">
+            <div class="review-source-bar">
+              <div class="review-source-tabs" role="tablist" aria-label="审阅来源">
+                <button class="review-source-tab active" type="button" data-review-source="live" role="tab" aria-selected="true">实时变更</button>
+                <button class="review-source-tab" type="button" data-review-source="commit" role="tab" aria-selected="false">Git Commit</button>
+                <button id="review-source-turn" class="review-source-tab" type="button" data-review-source="turn" role="tab" aria-selected="false" hidden>历史轮次</button>
+              </div>
+              <div id="review-commit-picker" class="review-commit-picker" hidden>
+                <label for="review-commit-select">选择提交</label>
+                <select id="review-commit-select"></select>
+                <button id="review-commit-refresh" class="btn btn-compact" type="button">重新分析</button>
+              </div>
+            </div>
+            <div class="review-head">
+              <div>
+                <div id="review-eyebrow" class="eyebrow">任务差异</div>
+                <div id="review-title" class="review-title">本次变更</div>
+                <div id="review-sub" class="review-sub">等待 Agent 回合开始…</div>
+              </div>
+              <button id="review-refresh" class="btn" type="button">刷新</button>
+            </div>
+            <div id="review-view" class="review-view">
+              <div class="empty">Agent 开始一轮修改后，这里会出现任务前基线、文件差异和业务影响。</div>
+            </div>
+          </section>
+          <div class="dsh-feed">
+            <div class="dsh-head">
+              <div>
+                <div class="dsh-title">Agent 执行过程</div>
+              </div>
+              <span id="dsh-status" class="badge">等待 Hook</span>
+            </div>
+            <div id="dsh-events" class="dsh-events">
+              <div class="empty">等待 DSH Hook：工具调用和每轮文件变化会出现在这里。事件按 DSH 会话 cwd 归属已登记仓库；未登记时不会显示。</div>
+            </div>
+          </div>
+          <div id="review-files-after" class="review-files-after"></div>
+          <details class="index-diagnostics">
+            <summary class="brief-section-head"><span>索引诊断</span><small>文件监听 / 增量索引流水 · 供项目地图与影响分析排障，不是 Agent 变更</small></summary>
+            <div id="change-list" class="change-list"></div>
+          </details>
+        </div>
+
+      </section>
+    </div>
+  </main>
+
+  <div id="diff-resizer" class="diff-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整文件差异面板宽度" tabindex="0" hidden></div>
+
+  <aside id="diff-workspace" class="diff-workspace" aria-label="代码差异工作区" hidden>
+    <div class="diff-workspace-head">
+      <div class="diff-workspace-heading">
+        <b id="diff-workspace-title">代码差异</b>
+        <div id="diff-workspace-meta" class="diff-workspace-meta"></div>
+      </div>
+      <div class="diff-workspace-actions">
+        <div class="diff-layout-switch" role="group" aria-label="右侧分屏布局">
+          <button type="button" data-diff-layout="single" title="单栏">▭</button>
+          <button type="button" data-diff-layout="columns" title="左右分屏">◫</button>
+          <button type="button" data-diff-layout="rows" title="上下分屏">⬓</button>
+          <button type="button" data-diff-layout="grid" title="四宫格">⊞</button>
+        </div>
+        <button id="diff-flow-toggle" class="diff-collapse" type="button" title="展开流程图并暂时收起下方 Diff">展开流程</button>
+        <button id="diff-workspace-close" class="diff-collapse" type="button" title="收起右侧工作区（不关闭左侧页面）">⟨ 收起</button>
+      </div>
+    </div>
+    <div id="diff-related-flow" class="diff-related-flow" hidden></div>
+    <div id="diff-flow-splitter" class="diff-flow-splitter" role="separator" aria-orientation="horizontal" aria-label="拖动调整流程图与 Diff 高度" tabindex="0" hidden></div>
+    <div id="diff-workspace-grid" class="diff-workspace-grid layout-single">
+      <div class="empty">点击左侧文件，在右侧打开代码 diff。</div>
+    </div>
+  </aside>
+</div>
+
+<div id="source-modal" class="source-modal">
+  <aside class="source-box" role="dialog" aria-modal="true" aria-label="源码位置">
+    <div class="source-head">
+      <div class="source-heading">
+        <b id="source-title">源码位置</b>
+        <div id="source-meta" class="result-meta"></div>
+      </div>
+      <div class="source-actions">
+        <button id="source-context-toggle" class="btn source-ghost" type="button" aria-expanded="true">折叠上下文</button>
+        <button id="source-close" class="btn">关闭</button>
+      </div>
+    </div>
+    <div id="source-context-wrap" class="source-context-wrap">
+      <pre id="source-body" class="source-body"></pre>
+    </div>
+  </aside>
+</div>
+
+<div id="toast" class="toast"></div>
+<script src="/app.js?v=0.44.6" defer></script>
+</body>
+</html>
