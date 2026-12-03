@@ -115,7 +115,7 @@ GET /api/v1/account-context
 
 - 读取 `target/classes` / `target/test-classes`，不启动 `javap`；
 - 读取类、方法、字段的运行时注解，并与源码注解合并；源码负责路径语义，class 负责编译后事实；
-- 接口实现按 `new` 实例化、Spring Bean、仅类型关系分级；多候选保留歧义，不强行收敛；
+- 接口实现按 `new` 实例化（含构造器/字段初始化）、Spring Bean、仅类型关系分级；多候选保留歧义，不强行收敛；
 - 包树/平铺浏览类、继承关系、字段、方法描述符、行号和字节码调用；
 - JVM 模型按仓库 class 快照缓存，class 未变化时不重复解析；
 - 从 class 反推源码位置；
