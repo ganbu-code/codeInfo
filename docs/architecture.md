@@ -32,7 +32,7 @@ codeInfo 是一个本地优先的代码知识层。目标不是“再做一个�
 1. **发现**：扫描显式路径、当前目录、常见开发目录和已登记仓库父目录，识别 Git / Maven / Gradle / Node / Python / Rust 工程。
 2. **登记**：仓库根目录写入 `repositories`，首次触发全量扫描。
 3. **遍历**：按 `.gitignore` 和大小上限过滤文件，跳过 SQLite、构建产物和二进制文件。
-4. **解析**：Tree-sitter 提取文件、符号、导入、调用和机制线索；Java 额外解析 Spring/MyBatis 注解和 Maven/Gradle 目录。
+4. **解析**：Tree-sitter 提取文件、符号、导入、调用和机制线索；Java 额外解析 Spring/MyBatis 注解、Maven/Gradle 目录，并在有 class 文件时读取运行时注解与常量值。
 5. **归组**：按 Maven 模块、Java 包、目录线索生成代码模块，写入 `modules` / `symbols` / `dependencies`。
 6. **监听**：`notify` + 防抖，文件变化后增量更新，并通过 WebSocket 通知前端。
 7. **查询**：API 从 SQLite 与内存链路缓存组合出项目地图、入口、故事和审阅报告。
@@ -69,6 +69,8 @@ HTTP 入口
 - `@RequestParam`、`@RequestBody`、`@PathVariable` 等生成请求契约；
 - 返回类型拆掉 `ApiResponse` / `ResponseEntity` 信封，展开业务字段；
 - 节点和边都携带 `file`、`line`、证据片段和置信度；
+- Java 注解有两个来源：源码负责 `raw` 和路径语义，class 文件负责运行时注解和编译后常量；两边按简单名合并，源码缺失时补字节码注解；
+- JVM 模型按仓库 class 路径、大小和 mtime 缓存，class 快照变化才重新解析；
 - 不启动 Spring、不连接数据库、不执行用户代码。
 
 ## 代码审阅流水线
