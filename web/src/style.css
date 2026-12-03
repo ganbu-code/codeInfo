@@ -4925,3 +4925,15 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
 .review-performance-annotations .jvm-annotation-name,
 .review-performance-annotations .jvm-annotation-value,
 .review-performance-annotations .jvm-annotation-source { font-size: 10px; }
+
+/* 分析器指标：扫描、JVM 模型与缓存自身的计数，不与被分析业务性能混用。 */
+.analyzer-metrics-body { padding: 2px 0 4px; }
+.analyzer-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.analyzer-card { min-width: 0; padding: 12px 13px; border: 1px solid #dce7e1; border-radius: 9px; background: #fbfdfb; }
+.analyzer-card-title { color: #27483a; font-size: 13px; font-weight: 750; }
+.analyzer-card-hint { margin-top: 3px; color: #7b9083; font-size: 10.5px; line-height: 1.45; }
+.analyzer-card-rows { margin-top: 10px; display: grid; gap: 6px; }
+.analyzer-card-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px dashed #e4ece6; color: #60766a; font-size: 11.5px; }
+.analyzer-card-row b { color: #27483a; font: 700 11.5px/1.4 var(--mono); text-align: right; overflow-wrap: anywhere; }
+.analyzer-note { margin-top: 10px; padding: 8px 10px; border-left: 2px solid #b8d3c4; background: #f7fbf8; color: #6d8275; font-size: 11px; line-height: 1.55; }
+@media (max-width: 1050px) { .analyzer-grid { grid-template-columns: 1fr; } }

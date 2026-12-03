@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-use crate::chain::engine::ChainEngine;
+use crate::chain::engine::{ChainCacheStats, ChainEngine};
 use crate::core::agent_setup;
 use crate::core::config::Config;
 use crate::core::db::{self, Db};
@@ -35,7 +35,7 @@ use crate::frontend::dossier;
 use crate::frontend::flow::FlowGraph;
 use crate::frontend::impact;
 use crate::frontend::java::{ChainEntry, ChainView};
-use crate::frontend::jvm::{JvmCall, JvmClass, JvmField, JvmMethod};
+use crate::frontend::jvm::{JvmCacheStats, JvmCall, JvmClass, JvmField, JvmMethod};
 use crate::frontend::jvm_exec;
 use crate::frontend::python::{PythonProject, attach_consumers};
 use crate::frontend::review;
@@ -159,6 +159,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/repositories/{id}/dsh-events", get(list_dsh_events))
         .route("/api/repositories/{id}/dsh-turns", get(list_dsh_turns))
         .route("/api/repositories/{id}/capabilities", get(capabilities))
+        .route(
+            "/api/repositories/{id}/analyzer-metrics",
+            get(analyzer_metrics),
+        )
         .route("/api/repositories/{id}/review", get(get_review))
         .route("/api/repositories/{id}/review/file", get(get_review_file))
         .route("/api/repositories/{id}/reviews/turn", get(get_turn_review))
@@ -534,6 +538,77 @@ async fn get_git_map(
         ));
     }
     Ok(Json(git_map_filtered(root, &requested)))
+}
+
+#[derive(Debug, Serialize)]
+struct AnalyzerMetrics {
+    repo_id: i64,
+    scan: Option<ScanInfo>,
+    files: i64,
+    lines: i64,
+    symbols: i64,
+    java_files: i64,
+    engine: ChainCacheStats,
+    jvm: JvmCacheStats,
+}
+
+async fn analyzer_metrics(
+    State(state): State<AppState>,
+    AxumPath(repository_id): AxumPath<i64>,
+) -> Result<Json<AnalyzerMetrics>, ApiError> {
+    let repo = require_repo(&state, repository_id)?;
+    // 指标页按需加载 JVM 模型，避免没有 JVM 访问时把 0 个 class 误报成“没有字节码”。
+    let state_for_jvm = state.clone();
+    let repo_for_jvm = repo.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        state_for_jvm
+            .chains
+            .project(&state_for_jvm.db, &repo_for_jvm)
+    })
+    .await;
+    let conn = state.db.read();
+    let files: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE repository_id=?1 AND deleted=0",
+            [repository_id],
+            |row| row.get(0),
+        )
+        .map_err(ApiError::internal)?;
+    let lines: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(lines),0) FROM files WHERE repository_id=?1 AND deleted=0",
+            [repository_id],
+            |row| row.get(0),
+        )
+        .map_err(ApiError::internal)?;
+    let symbols: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM symbols WHERE repository_id=?1 AND deleted=0",
+            [repository_id],
+            |row| row.get(0),
+        )
+        .map_err(ApiError::internal)?;
+    let java_files: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE repository_id=?1 AND deleted=0 AND language='Java'",
+            [repository_id],
+            |row| row.get(0),
+        )
+        .map_err(ApiError::internal)?;
+    let scan = query_last_scan(&conn, repository_id)?;
+    drop(conn);
+    let engine = state.chains.cache_stats();
+    let jvm = crate::frontend::jvm::cache_stats();
+    Ok(Json(AnalyzerMetrics {
+        repo_id: repository_id,
+        scan,
+        files,
+        lines,
+        symbols,
+        java_files,
+        engine,
+        jvm,
+    }))
 }
 
 async fn overview(

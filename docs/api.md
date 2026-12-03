@@ -60,6 +60,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/repositories/{id}/capabilities` | 覆盖矩阵：符号、调用链、注解、参数、配置、工作区等分析层及未覆盖项 |
+| `GET` | `/api/repositories/{id}/analyzer-metrics` | 分析器自身指标：最近扫描、索引规模、JVM 模型、工程缓存和 JVM 缓存；不是业务运行时性能 |
 | `GET` | `/api/repositories/{id}/review` | 最近一次冻结报告 |
 | `GET` | `/api/repositories/{id}/review/file?path=...` | 单文件前后文本与 diff |
 | `GET` | `/api/repositories/{id}/reviews/commit?sha=<hash>` | 指定提交的 diff、父/目标流程对比、风险和受影响入口 |

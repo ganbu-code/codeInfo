@@ -111,6 +111,32 @@ impl JvmAnnotation {
     }
 }
 
+/// JVM 模型的结构计数；用于分析器指标页，不代表运行时性能。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct JvmModelStats {
+    pub classes: usize,
+    pub methods: usize,
+    pub fields: usize,
+    pub calls: usize,
+    pub allocations: usize,
+    pub annotations: usize,
+    pub bytecode_annotations: usize,
+}
+
+/// 进程内 JVM 缓存的真实计数。命中率随访问模式变化，不是基准测试结果。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct JvmCacheStats {
+    pub entries: usize,
+    pub max_entries: usize,
+    pub bytes: usize,
+    pub max_bytes: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub scans: u64,
+    pub evictions: u64,
+    pub model: JvmModelStats,
+}
+
 struct CachedJvm {
     fingerprint: u64,
     project: Arc<JvmProject>,
@@ -131,6 +157,10 @@ struct JvmCache {
     bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    hits: u64,
+    misses: u64,
+    scans: u64,
+    evictions: u64,
 }
 
 impl JvmCache {
@@ -141,6 +171,10 @@ impl JvmCache {
             bytes: 0,
             max_entries: max_entries.max(1),
             max_bytes: max_bytes.max(1),
+            hits: 0,
+            misses: 0,
+            scans: 0,
+            evictions: 0,
         }
     }
 
@@ -189,9 +223,41 @@ impl JvmCache {
             };
             if let Some(removed) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(removed.approx_bytes);
+                self.evictions += 1;
             }
         }
     }
+}
+
+/// 返回当前进程内 JVM 缓存的真实统计。命中率是访问模式指标，不是 benchmark。
+pub fn cache_stats() -> JvmCacheStats {
+    let cache = JVM_CACHE.get_or_init(|| Mutex::new(JvmCache::from_env()));
+    let cache = match cache.lock() {
+        Ok(cache) => cache,
+        Err(_) => return JvmCacheStats::default(),
+    };
+    let mut stats = JvmCacheStats {
+        entries: cache.entries.len(),
+        max_entries: cache.max_entries,
+        bytes: cache.bytes,
+        max_bytes: cache.max_bytes,
+        hits: cache.hits,
+        misses: cache.misses,
+        scans: cache.scans,
+        evictions: cache.evictions,
+        model: JvmModelStats::default(),
+    };
+    for cached in cache.entries.values() {
+        let model = cached.project.stats();
+        stats.model.classes += model.classes;
+        stats.model.methods += model.methods;
+        stats.model.fields += model.fields;
+        stats.model.calls += model.calls;
+        stats.model.allocations += model.allocations;
+        stats.model.annotations += model.annotations;
+        stats.model.bytecode_annotations += model.bytecode_annotations;
+    }
+    stats
 }
 
 static JVM_CACHE: OnceLock<Mutex<JvmCache>> = OnceLock::new();
@@ -226,6 +292,49 @@ impl JvmProject {
         total
     }
 
+    pub fn stats(&self) -> JvmModelStats {
+        let mut stats = JvmModelStats {
+            classes: self.classes.len(),
+            ..JvmModelStats::default()
+        };
+        for class in self.classes.values() {
+            stats.methods += class.methods.len();
+            stats.fields += class.fields.len();
+            stats.annotations += class.annotations.len();
+            for annotation in &class.annotations {
+                if annotation.from_bytecode {
+                    stats.bytecode_annotations += 1;
+                }
+            }
+            for field in &class.fields {
+                stats.annotations += field.annotations.len();
+                stats.bytecode_annotations += field
+                    .annotations
+                    .iter()
+                    .filter(|annotation| annotation.from_bytecode)
+                    .count();
+            }
+            for method in &class.methods {
+                stats.calls += method.calls.len();
+                stats.allocations += method.allocations.len();
+                stats.annotations += method.annotations.len();
+                stats.bytecode_annotations += method
+                    .annotations
+                    .iter()
+                    .filter(|annotation| annotation.from_bytecode)
+                    .count();
+                for annotations in &method.param_annotations {
+                    stats.annotations += annotations.len();
+                    stats.bytecode_annotations += annotations
+                        .iter()
+                        .filter(|annotation| annotation.from_bytecode)
+                        .count();
+                }
+            }
+        }
+        stats
+    }
+
     /// 扫描仓库内所有 `.class`。没有编译产物时返回空模型，链路会自动回退到源码。
     ///
     /// 同一个仓库的 class 快照（路径、大小、mtime）不变时复用上次解析结果；
@@ -235,24 +344,55 @@ impl JvmProject {
         let cache = JVM_CACHE.get_or_init(|| Mutex::new(JvmCache::from_env()));
 
         // 快路径：watcher 活着、未标脏、且在信任窗口内，不扫描 class 树。
-        if let Ok(mut cache) = cache.lock()
-            && let Some(cached) = cache.get(&key)
-            && cached.watcher.is_some()
-            && !cached.dirty.load(Ordering::Relaxed)
-            && cached.verified_at.elapsed() < CACHE_TRUST_TTL
-        {
-            return Arc::clone(&cached.project);
+        let trusted = {
+            let mut cache = match cache.lock() {
+                Ok(cache) => cache,
+                Err(_) => return Arc::new(Self::default()),
+            };
+            match cache.get(&key) {
+                Some(cached)
+                    if cached.watcher.is_some()
+                        && !cached.dirty.load(Ordering::Relaxed)
+                        && cached.verified_at.elapsed() < CACHE_TRUST_TTL =>
+                {
+                    let project = Arc::clone(&cached.project);
+                    cache.hits += 1;
+                    Some(project)
+                }
+                _ => None,
+            }
+        };
+        if let Some(project) = trusted {
+            return project;
         }
 
         let files = collect_class_files(root);
         let fingerprint = class_fingerprint(root, &files);
-        if let Ok(mut cache) = cache.lock()
-            && let Some(cached) = cache.get(&key)
-            && cached.watcher.is_some()
-            && !cached.dirty.load(Ordering::Relaxed)
-            && cached.fingerprint == fingerprint
-        {
-            return Arc::clone(&cached.project);
+        let unchanged = {
+            let mut cache = match cache.lock() {
+                Ok(cache) => cache,
+                Err(_) => return Arc::new(Self::default()),
+            };
+            match cache.get(&key) {
+                Some(cached)
+                    if cached.watcher.is_some()
+                        && !cached.dirty.load(Ordering::Relaxed)
+                        && cached.fingerprint == fingerprint =>
+                {
+                    let project = Arc::clone(&cached.project);
+                    cache.hits += 1;
+                    Some(project)
+                }
+                _ => None,
+            }
+        };
+        if let Some(project) = unchanged {
+            return project;
+        }
+
+        if let Ok(mut cache) = cache.lock() {
+            cache.misses += 1;
+            cache.scans += 1;
         }
 
         let mut project = Self::default();

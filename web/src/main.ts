@@ -1219,6 +1219,47 @@ interface ChangeDossier {
   performance: DossierPerformanceProfile;
 }
 
+interface JvmModelStats {
+  classes: number;
+  methods: number;
+  fields: number;
+  calls: number;
+  allocations: number;
+  annotations: number;
+  bytecode_annotations: number;
+}
+
+interface JvmCacheStats {
+  entries: number;
+  max_entries: number;
+  bytes: number;
+  max_bytes: number;
+  hits: number;
+  misses: number;
+  scans: number;
+  evictions: number;
+  model: JvmModelStats;
+}
+
+interface AnalyzerMetrics {
+  repo_id: number;
+  scan: {
+    id: number;
+    kind: string;
+    files: number;
+    lines: number;
+    changed_files: number;
+    duration_ms: number;
+    scanned_at: string;
+  } | null;
+  files: number;
+  lines: number;
+  symbols: number;
+  java_files: number;
+  engine: { projects: number; hits: number; misses: number };
+  jvm: JvmCacheStats;
+}
+
 interface DshRepoStatus {
   id: number;
   name: string;
@@ -1293,6 +1334,9 @@ interface AppState {
   reviewDossier: ChangeDossier | null;
   reviewDossierLoading: boolean;
   reviewDossierError: string;
+  analyzerMetrics: AnalyzerMetrics | null;
+  analyzerMetricsLoading: boolean;
+  analyzerMetricsError: string;
   reviewTurnSessionId: string | null;
   reviewTurnNumber: number | null;
   reviewTurnLoading: boolean;
@@ -1394,6 +1438,9 @@ const state: AppState = {
   reviewDossier: null,
   reviewDossierLoading: false,
   reviewDossierError: "",
+  analyzerMetrics: null,
+  analyzerMetricsLoading: false,
+  analyzerMetricsError: "",
   reviewTurnSessionId: null,
   reviewTurnNumber: null,
   reviewTurnLoading: false,
@@ -1758,6 +1805,9 @@ async function openRepo(id: number) {
   state.reviewDossier = null;
   state.reviewDossierLoading = false;
   state.reviewDossierError = "";
+  state.analyzerMetrics = null;
+  state.analyzerMetricsLoading = false;
+  state.analyzerMetricsError = "";
   state.reviewTurnSessionId = null;
   state.reviewTurnNumber = null;
   state.reviewTurnLoading = false;
@@ -5529,6 +5579,7 @@ const VIEW_PARENT: Record<string, string> = {
   database: "structure",
   jvm: "structure",
   config: "structure",
+  metrics: "structure",
   structure: "structure",
   repos: "repos",
   "dsh-setup": "dsh-setup",
@@ -5571,7 +5622,7 @@ function setReviewTab(name: "changes" | "impact") {
   });
 }
 
-function setStructureTab(name: "runtime" | "database" | "jvm" | "config") {
+function setStructureTab(name: "runtime" | "database" | "jvm" | "config" | "metrics") {
   document.querySelectorAll<HTMLElement>("[data-structure-tab]").forEach((button) => {
     button.classList.toggle("active", button.dataset.structureTab === name);
   });
@@ -5656,7 +5707,7 @@ function showView(id: string) {
   if (parent === "features") setFeatureTab(id === "chains" ? "chains" : "catalog");
   if (parent === "review") setReviewTab(id === "impact" ? "impact" : "changes");
   if (parent === "structure") {
-    const tab = id === "database" || id === "jvm" || id === "config" ? id : "runtime";
+    const tab = id === "database" || id === "jvm" || id === "config" || id === "metrics" ? id : "runtime";
     setStructureTab(tab);
   }
 
@@ -5686,6 +5737,7 @@ function showView(id: string) {
   if (parent === "structure") {
     if (id === "database") void loadTables();
     else if (id === "jvm") void loadJvm();
+    else if (id === "metrics") void loadAnalyzerMetrics();
     else {
       void loadRuntime();
       if (id === "config") renderStructureConfig();
@@ -5696,6 +5748,98 @@ function showView(id: string) {
     void discoverRepos();
   }
   if (parent === "dsh-setup") void loadAgentSetup();
+}
+
+async function loadAnalyzerMetrics() {
+  const repoId = state.activeRepoId;
+  if (!repoId) return;
+  state.analyzerMetricsLoading = true;
+  state.analyzerMetricsError = "";
+  renderAnalyzerMetrics();
+  try {
+    const metrics = await api<AnalyzerMetrics>(`/api/repositories/${repoId}/analyzer-metrics`);
+    if (state.activeRepoId !== repoId) return;
+    state.analyzerMetrics = metrics;
+  } catch (error: any) {
+    if (state.activeRepoId !== repoId) return;
+    state.analyzerMetricsError = error?.message || "分析器指标加载失败";
+  } finally {
+    if (state.activeRepoId === repoId) {
+      state.analyzerMetricsLoading = false;
+      renderAnalyzerMetrics();
+    }
+  }
+}
+
+function renderAnalyzerMetrics() {
+  const box = $("#analyzer-metrics-body");
+  if (!box) return;
+  if (state.analyzerMetricsLoading) {
+    box.replaceChildren(el("div", "loading", "正在读取扫描、JVM 模型与缓存统计…"));
+    return;
+  }
+  if (state.analyzerMetricsError) {
+    const error = el("div", "error-box", `分析器指标加载失败：${state.analyzerMetricsError}`);
+    const retry = el("button", "btn btn-compact", "重试");
+    retry.type = "button";
+    retry.onclick = () => void loadAnalyzerMetrics();
+    box.replaceChildren(error, retry);
+    return;
+  }
+  const metrics = state.analyzerMetrics;
+  if (!metrics) {
+    box.replaceChildren(el("div", "empty", "当前仓库还没有分析器指标。"));
+    return;
+  }
+  const jvm = metrics.jvm;
+  const model = jvm.model;
+  const totalCacheRequests = jvm.hits + jvm.misses;
+  const hitRate = totalCacheRequests ? `${Math.round((jvm.hits / totalCacheRequests) * 100)}%` : "—";
+  const engineRequests = metrics.engine.hits + metrics.engine.misses;
+  const engineRate = engineRequests ? `${Math.round((metrics.engine.hits / engineRequests) * 100)}%` : "—";
+  const scan = metrics.scan;
+  const scanText = scan
+    ? `上次${scan.kind === "incremental" ? "增量" : "全量"}扫描 · ${fmt(scan.files)} 文件 · ${fmt(scan.lines)} 行 · ${fmtDuration(scan.duration_ms)} · ${fmtTime(scan.scanned_at)}`
+    : "还没有扫描记录";
+
+  const grid = el("div", "analyzer-grid");
+  const card = (title: string, hint: string, rows: [string, string][]) => {
+    const node = el("section", "analyzer-card");
+    node.append(el("div", "analyzer-card-title", title), el("div", "analyzer-card-hint", hint));
+    const body = el("div", "analyzer-card-rows");
+    for (const [label, value] of rows) {
+      const row = el("div", "analyzer-card-row");
+      row.append(el("span", "", label), el("b", "", value));
+      body.append(row);
+    }
+    node.append(body);
+    return node;
+  };
+  grid.append(
+    card("扫描", scanText, [
+      ["文件", `${fmt(metrics.files)} · Java ${fmt(metrics.java_files)}`],
+      ["行数", fmt(metrics.lines)],
+      ["符号", fmt(metrics.symbols)],
+      ["变更文件", scan ? fmt(scan.changed_files) : "—"],
+    ]),
+    card("JVM 模型", "来自已编译 class 的真实解析结果；没有 class 时为空。", [
+      ["类", fmt(model.classes)],
+      ["方法", fmt(model.methods)],
+      ["字段", fmt(model.fields)],
+      ["调用 / 分配", `${fmt(model.calls)} / ${fmt(model.allocations)}`],
+      ["注解", `${fmt(model.annotations)} · 字节码 ${fmt(model.bytecode_annotations)}`],
+    ]),
+    card("JVM 缓存", "JVM 直接缓存与上层工程缓存的真实计数；命中率随访问顺序变化，不是 benchmark。", [
+      ["条目 / 上限", `${fmt(jvm.entries)} / ${fmt(jvm.max_entries)}`],
+      ["占用 / 上限", `${fmtBytes(jvm.bytes)} / ${fmtBytes(jvm.max_bytes)}`],
+      ["命中 / 未命中", `${fmt(jvm.hits)} / ${fmt(jvm.misses)}`],
+      ["JVM 直接命中率", hitRate],
+      ["扫描 / 淘汰", `${fmt(jvm.scans)} / ${fmt(jvm.evictions)}`],
+      ["工程缓存", `项目 ${fmt(metrics.engine.projects)} · 命中 ${fmt(metrics.engine.hits)} / 未命中 ${fmt(metrics.engine.misses)} · ${engineRate}`],
+    ]),
+  );
+  const note = el("div", "analyzer-note", "这些是分析器自身的运行指标：扫描耗时、索引规模、JVM 解析与缓存。它们不代表被分析业务代码的运行时 CPU/内存/延迟。");
+  box.replaceChildren(grid, note);
 }
 
 function renderStructureConfig() {
@@ -14713,7 +14857,7 @@ async function init() {
   });
   document.querySelectorAll<HTMLElement>("[data-structure-tab]").forEach((button) => {
     const tab = button.dataset.structureTab;
-    button.addEventListener("click", () => showView(tab === "database" ? "database" : tab === "jvm" ? "jvm" : tab === "config" ? "config" : "runtime"));
+    button.addEventListener("click", () => showView(tab === "database" ? "database" : tab === "jvm" ? "jvm" : tab === "config" ? "config" : tab === "metrics" ? "metrics" : "runtime"));
   });
   $("#discover-refresh").addEventListener("click", () => void discoverRepos(true));
   $("#discover-hero-btn").addEventListener("click", () => {

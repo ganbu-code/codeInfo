@@ -457,10 +457,22 @@
             <button class="view-tab" type="button" data-structure-tab="database">数据资源</button>
             <button class="view-tab" type="button" data-structure-tab="jvm">JVM 模型</button>
             <button class="view-tab" type="button" data-structure-tab="config">配置管理</button>
+            <button class="view-tab" type="button" data-structure-tab="metrics">分析器指标</button>
           </div>
           <div id="structure-pane-runtime" class="subview structure-pane active"></div>
           <div id="structure-pane-database" class="subview structure-pane"></div>
           <div id="structure-pane-jvm" class="subview structure-pane"></div>
+          <div id="structure-pane-metrics" class="subview structure-pane">
+            <section class="panel analyzer-panel">
+              <div class="panel-head">
+                <div><h2 class="panel-title">分析器指标</h2><div class="panel-hint">扫描耗时、索引规模、JVM 模型与缓存统计；均为当前进程内的真实计数，不是估算的运行时性能。</div></div>
+                <button id="analyzer-refresh" class="btn btn-compact" type="button">刷新</button>
+              </div>
+              <div id="analyzer-metrics-body" class="analyzer-metrics-body">
+                <div class="loading">正在读取分析器指标…</div>
+              </div>
+            </section>
+          </div>
           <div id="structure-pane-config" class="subview structure-pane">
             <section class="panel">
               <div class="panel-head">

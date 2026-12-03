@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +11,14 @@ use crate::frontend::java::{ChainEntry, ChainView, JavaProject};
 pub struct ChainEngine {
     cache: Arc<Mutex<HashMap<i64, CachedProject>>>,
     build_lock: Arc<Mutex<()>>,
+    stats: Arc<Mutex<ChainCacheStats>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ChainCacheStats {
+    pub projects: usize,
+    pub hits: u64,
+    pub misses: u64,
 }
 
 struct CachedProject {
@@ -75,7 +84,12 @@ impl ChainEngine {
             && let Some(cached) = cache.get(&repo.id)
             && cached.signature == signature
         {
-            return Ok(cached.project.clone());
+            let project = cached.project.clone();
+            drop(cache);
+            if let Ok(mut stats) = self.stats.lock() {
+                stats.hits += 1;
+            }
+            return Ok(project);
         }
 
         // 同一仓库的首次打开会同时触发 /features、/brief、/runtime 等多个请求。
@@ -88,7 +102,15 @@ impl ChainEngine {
             && let Some(cached) = cache.get(&repo.id)
             && cached.signature == signature
         {
-            return Ok(cached.project.clone());
+            let project = cached.project.clone();
+            drop(cache);
+            if let Ok(mut stats) = self.stats.lock() {
+                stats.hits += 1;
+            }
+            return Ok(project);
+        }
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.misses += 1;
         }
         let project = Arc::new(JavaProject::from_paths(
             std::path::Path::new(&repo.path),
@@ -104,5 +126,16 @@ impl ChainEngine {
             );
         }
         Ok(project)
+    }
+
+    pub fn cache_stats(&self) -> ChainCacheStats {
+        let projects = self.cache.lock().map(|cache| cache.len()).unwrap_or(0);
+        let mut stats = self
+            .stats
+            .lock()
+            .map(|stats| stats.clone())
+            .unwrap_or_default();
+        stats.projects = projects;
+        stats
     }
 }
