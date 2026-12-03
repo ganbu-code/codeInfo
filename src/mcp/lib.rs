@@ -15,6 +15,8 @@ use std::io::{BufRead, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+mod tools;
+
 const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
 /// 运行 MCP stdio 事件循环。stdout 只允许 JSON-RPC，诊断信息写 stderr。
@@ -108,7 +110,7 @@ fn initialize_result(params: Option<&Value>) -> Value {
             "name": "codeinfo",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "只读代码影响分析。先用 list_repositories 和 list_entrypoints 取得 repo_id 与 entry，再调用 get_impact、get_chain 或 get_jvm_trace。结果包含置信度、证据和未解析项。"
+        "instructions": "只读代码分析。先用 list_repositories 取 repo_id，再用 get_repository_overview / search_symbols / list_entrypoints 定位，read_source 看原文，get_chain / get_flow / get_cfg / get_jvm_trace 追流程，get_impact / get_review 看影响。所有结果带证据、置信度或未解析项。"
     })
 }
 
@@ -127,7 +129,10 @@ fn call_tool(state: &AppState, name: &str, arguments: &Value) -> Value {
         "get_impact" => get_impact(state, arguments),
         "get_chain" => get_chain(state, arguments),
         "get_jvm_trace" => get_jvm_trace(state, arguments),
-        _ => Err(format!("未知工具: {name}")),
+        _ => match tools::dispatch(state, name, arguments) {
+            Some(result) => result,
+            None => Err(format!("未知工具: {name}")),
+        },
     };
     match result {
         Ok(value) => json!({
@@ -474,6 +479,289 @@ fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "get_repository_overview",
+            "description": "仓库导读：文件/符号/语言/模块，加上业务域、数据表、启动类和阅读入口。Agent 第一次接触仓库时先调用。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "max_domains": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "max_tables": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                    "max_reading": { "type": "integer", "minimum": 1, "maximum": 100, "default": 30 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_repository_runtime",
+            "description": "运行时装配：启动类、@Bean、定时任务、MQ 监听、Feign、中间件和配置键名；不返回值。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_modules",
+            "description": "列出仓库的功能模块及文件/符号数量，返回 module_id 供 get_module 使用。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_module",
+            "description": "读取功能模块的文件、符号、出入依赖、调用边、机制和最近变更。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "module_id": { "type": "integer", "description": "list_modules 返回的 id" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                },
+                "required": ["repo_id", "module_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "search_symbols",
+            "description": "按名称、签名或文件路径搜索符号，返回文件/行号/签名，可直接接 read_source。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "query": { "type": "string", "description": "符号名、签名或路径片段，可为空" },
+                    "kind": { "type": "string", "description": "可选符号类型，如 method / class / function" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "read_source",
+            "description": "读取仓库内文本文件的源码片段，带行号。路径必须来自符号/入口结果。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "path": { "type": "string", "description": "仓库相对路径" },
+                    "line": { "type": "integer", "minimum": 1, "description": "以该行为中心读取" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 },
+                    "max_lines": { "type": "integer", "minimum": 1, "maximum": 400, "default": 160 }
+                },
+                "required": ["repo_id", "path"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_tables",
+            "description": "列出源码推断的表结构：表名、实体、列、主键、逻辑删除和关系；不连接数据库。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "query": { "type": "string", "description": "按表名/实体过滤，可选" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_flow",
+            "description": "读取入口的业务流程图 IR（节点、边、证据、置信度），可附加 Python 消费端。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "entry": { "type": "string" },
+                    "python_repo_id": { "type": "integer", "description": "可选 Python 仓库 ID" },
+                    "max_nodes": { "type": "integer", "minimum": 1, "maximum": 300, "default": 120 },
+                    "max_edges": { "type": "integer", "minimum": 1, "maximum": 400, "default": 180 }
+                },
+                "required": ["repo_id", "entry"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_cfg",
+            "description": "读取单个方法内部的控制流图：分支、循环、跨方法展开和确定性。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "class": { "type": "string", "description": "类全限定名" },
+                    "method": { "type": "string" },
+                    "max_nodes": { "type": "integer", "minimum": 1, "maximum": 300, "default": 120 }
+                },
+                "required": ["repo_id", "class", "method"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_jvm_classes",
+            "description": "列出编译产物中的 JVM class，支持按类名/父类/文件过滤。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "query": { "type": "string", "description": "类名、父类或 class 文件片段" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 80 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_jvm_class",
+            "description": "读取 JVM class 的字段、方法、调用点和实现类；比源码多编译后注解/调用证据。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "class": { "type": "string", "description": "类全限定名" },
+                    "max_methods": { "type": "integer", "minimum": 1, "maximum": 200, "default": 80 },
+                    "max_calls": { "type": "integer", "minimum": 1, "maximum": 100, "default": 30 }
+                },
+                "required": ["repo_id", "class"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_changes",
+            "description": "列出最近索引到的文件变更符号，用于判断改动面和调用 get_impact。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_features",
+            "description": "按业务功能聚合 HTTP 入口，返回功能模块、入口数、表/topic/缓存等产物。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_feature",
+            "description": "读取业务功能的入口、请求/响应契约、主流程、流程图和实现步骤。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "name": { "type": "string", "description": "list_features 返回的功能名" },
+                    "max_entries": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                },
+                "required": ["repo_id", "name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_review",
+            "description": "读取最近一次 Agent/工作区变更审阅：文件 diff、受影响入口、流程变化、风险和测试。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "light": { "type": "boolean", "default": false, "description": "只刷新文件差异，跳过完整影响分析" }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_commit_review",
+            "description": "读取指定 commit 的审阅：真实 diff、受影响入口、流程变化和风险。可能较慢。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "sha": { "type": "string", "description": "4-40 位 commit SHA" }
+                },
+                "required": ["repo_id", "sha"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_review_file",
+            "description": "读取最近一次审阅中单个文件的 before/after 文本和 diff。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "path": { "type": "string", "description": "审阅文件列表中的仓库相对路径" }
+                },
+                "required": ["repo_id", "path"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_commit_review_file",
+            "description": "读取指定 commit 审阅中单个文件的 before/after 文本和 diff。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "sha": { "type": "string" },
+                    "path": { "type": "string" }
+                },
+                "required": ["repo_id", "sha", "path"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_python_flow",
+            "description": "读取 Python 仓库的跨文件业务流：函数节点、调用边和证据。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "max_nodes": { "type": "integer", "minimum": 1, "maximum": 300, "default": 120 },
+                    "max_edges": { "type": "integer", "minimum": 1, "maximum": 400, "default": 180 }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_git_map",
+            "description": "读取仓库的 Git 分支/提交拓扑，可选限定分支，适合判断变更来自哪条线。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer" },
+                    "branches": { "type": "string", "description": "逗号分隔的分支名，可选；最多 24 个" }
+                },
+                "required": ["repo_id"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -495,7 +783,27 @@ mod tests {
                 "list_entrypoints",
                 "get_impact",
                 "get_chain",
-                "get_jvm_trace"
+                "get_jvm_trace",
+                "get_repository_overview",
+                "get_repository_runtime",
+                "list_modules",
+                "get_module",
+                "search_symbols",
+                "read_source",
+                "list_tables",
+                "get_flow",
+                "get_cfg",
+                "list_jvm_classes",
+                "get_jvm_class",
+                "list_changes",
+                "list_features",
+                "get_feature",
+                "get_review",
+                "get_commit_review",
+                "get_review_file",
+                "get_commit_review_file",
+                "get_python_flow",
+                "get_git_map"
             ]
         );
         for tool in tools {

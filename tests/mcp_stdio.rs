@@ -60,8 +60,10 @@ fn mcp_stdio_handshake_and_empty_repository_list() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect::<Vec<_>>();
+    assert_eq!(names.len(), 25);
     assert!(names.contains(&"get_impact"));
     assert!(names.contains(&"get_chain"));
+    assert!(names.contains(&"get_repository_overview"));
 
     send(
         &mut child,
