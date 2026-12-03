@@ -97,7 +97,30 @@ env:     CODEINFO_DATA_DIR=/absolute/path/to/codeInfo/data
 | `get_python_flow` | Python 仓库的跨文件业务流 |
 | `get_git_map` | Git 分支/提交拓扑，可限定分支 |
 
-### 推荐调用顺序
+### 用户怎么说
+
+用户只需要给**目标 + 仓库**，不需要说工具名。例如：
+
+```text
+看下 matrix-cloud 的豆包银行更新账号逻辑，
+重点看读写、事务边界和异常出口。
+```
+
+```text
+matrix-cloud 里 DoubaoBankServiceImpl.updateAccount 如果改了，
+会影响哪些入口和表？
+```
+
+```text
+看下 matrix-cloud 最近一次提交，
+豆包账号更新这块有没有引入写表风险。
+```
+
+Agent 会自己决定先看导读、搜符号、读源码，还是直接查入口和调用链。工具名只出现在 Agent 内部，不要求用户记忆。
+
+### Agent 内部调用顺序
+
+以下顺序是 Agent 的编排参考，不是用户话术。
 
 新仓库先建立全局认识：
 
