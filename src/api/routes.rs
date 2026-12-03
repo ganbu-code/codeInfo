@@ -154,6 +154,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/repositories/{id}/changes", get(list_changes))
         .route("/api/repositories/{id}/dsh-events", get(list_dsh_events))
         .route("/api/repositories/{id}/dsh-turns", get(list_dsh_turns))
+        .route("/api/repositories/{id}/capabilities", get(capabilities))
         .route("/api/repositories/{id}/review", get(get_review))
         .route("/api/repositories/{id}/review/file", get(get_review_file))
         .route("/api/repositories/{id}/reviews/turn", get(get_turn_review))
@@ -2001,6 +2002,23 @@ async fn ingest_dsh_event(
 #[derive(Deserialize, Default)]
 struct ReviewQuery {
     light: Option<String>,
+}
+
+async fn capabilities(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<JsonValue>, ApiError> {
+    let repo = require_repo(&state, id)?;
+    let project = state
+        .chains
+        .project(&state.db, &repo)
+        .map_err(ApiError::internal)?;
+    let symbols = crate::mcp::coverage::symbol_stats(&state, &repo).map_err(ApiError::internal)?;
+    Ok(Json(crate::mcp::coverage::matrix(
+        Some(&repo),
+        Some(project.jvm.len()),
+        Some(symbols),
+    )))
 }
 
 async fn get_review(

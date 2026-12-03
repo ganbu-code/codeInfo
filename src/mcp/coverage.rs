@@ -12,14 +12,14 @@ use serde_json::{Value, json};
 pub(super) const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct SymbolStats {
+pub(crate) struct SymbolStats {
     pub files: i64,
     pub with_symbols: i64,
 }
 
 /// 生成一次调用的覆盖矩阵。`jvm_classes` 为 None 表示调用方没有加载
 /// JVM 项目，此时只能声明“有 class 文件时可用”，不能假装已验证。
-pub(super) fn matrix(
+pub(crate) fn matrix(
     repo: Option<&Repo>,
     jvm_classes: Option<usize>,
     symbols: Option<SymbolStats>,
@@ -79,7 +79,7 @@ pub(super) fn matrix(
 
 /// 读取索引里的符号覆盖率。查询失败时 attach 退回 unknown，
 /// 不让 metadata 查询把业务工具本身打挂。
-pub(super) fn symbol_stats(state: &AppState, repo: &Repo) -> rusqlite::Result<SymbolStats> {
+pub(crate) fn symbol_stats(state: &AppState, repo: &Repo) -> rusqlite::Result<SymbolStats> {
     let conn = state.db.read();
     let (files, with_symbols) = conn.query_row(
         "SELECT COUNT(*), COALESCE(SUM(EXISTS(

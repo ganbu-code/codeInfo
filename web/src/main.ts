@@ -391,6 +391,8 @@ interface JvmMethodDetail {
   signature: string;
   descriptor: string;
   line: number;
+  annotations?: AnnotationFact[];
+  param_annotations?: AnnotationFact[][];
   calls: JvmCallDetail[];
 }
 
@@ -398,6 +400,7 @@ interface JvmFieldDetail {
   name: string;
   descriptor: string;
   signature: string;
+  annotations?: AnnotationFact[];
 }
 
 interface JvmClassDetail {
@@ -406,10 +409,12 @@ interface JvmClassDetail {
   super_name?: string | null;
   interfaces: string[];
   class_file: string;
+  modified?: number | null;
   is_interface: boolean;
   is_test: boolean;
   source_file?: string | null;
   implementations: string[];
+  annotations?: AnnotationFact[];
   fields: JvmFieldDetail[];
   methods: JvmMethodDetail[];
 }
@@ -749,6 +754,51 @@ interface DshTurnFile {
   symbols: DshSymbolDelta[];
 }
 
+interface AnnotationFact {
+  name: string;
+  values?: string[];
+  raw?: string;
+  from_bytecode?: boolean;
+}
+
+interface EntryPolicy {
+  auth: "permit_all" | "guarded" | "unknown" | string;
+  auth_evidence?: string[];
+  permissions?: string[];
+  transactional?: boolean;
+  transaction_evidence?: string[];
+  rollback_for?: string[];
+  tenant_ignore?: boolean;
+  bytecode_stale?: boolean;
+  bytecode_note?: string | null;
+  annotations?: AnnotationFact[];
+}
+
+interface CoverageLevels {
+  symbols: string;
+  call_graph: string;
+  annotations: string;
+  parameter_bindings: string;
+  literals: string;
+  column_usage: string;
+  config: string;
+  worktree: string;
+  runtime: string;
+}
+
+interface Coverage {
+  schema_version?: number;
+  analysis_version?: string;
+  scope?: string;
+  indexed_at?: string | null;
+  levels: CoverageLevels;
+  symbols_files?: number | null;
+  symbols_with_symbols?: number | null;
+  not_covered?: string[];
+  unresolved_meaning?: string;
+  notes?: string[];
+}
+
 interface DshTurnEntrypoint {
   id: string;
   http_method: string;
@@ -763,6 +813,7 @@ interface DshTurnEntrypoint {
   impact_confidence?: "symbol" | "file" | "graph" | "module";
   impact_evidence?: string;
   matched_steps?: number[];
+  policy?: EntryPolicy;
 }
 
 interface DshTestAssertion {
@@ -1175,6 +1226,7 @@ interface AppState {
   dshTurns: DshTurn[];
   dshLastAt: string | null;
   review: ReviewReport | null;
+  coverage: Coverage | null;
   reviewSource: ReviewSource;
   reviewCommitSha: string | null;
   reviewCommitLoading: boolean;
@@ -1272,6 +1324,7 @@ const state: AppState = {
   dshTurns: [],
   dshLastAt: null,
   review: null,
+  coverage: null,
   reviewSource: "live",
   reviewCommitSha: null,
   reviewCommitLoading: false,
@@ -1631,6 +1684,7 @@ async function openRepo(id: number) {
   state.chainRailCollapsed = true;
   syncFlowRail();
   state.review = null;
+  state.coverage = null;
   state.reviewSource = "live";
   setReviewTabs("live");
   state.reviewCommitSha = null;
@@ -1794,12 +1848,13 @@ async function refreshOverview(preferChain = false) {
   const changes = loadChanges();
   const dsh = loadDshFeed();
   const review = loadReview();
+  const coverage = loadCapabilities();
   const jvm = state.jvm ? Promise.resolve() : loadJvm();
   const brief = loadBrief();
   const catalog = loadCatalog();
   const runtime = loadRuntime();
   const tables = loadTables();
-  await Promise.all([gitMap, changes, dsh, review, jvm, brief, catalog, runtime, tables]);
+  await Promise.all([gitMap, changes, dsh, review, coverage, jvm, brief, catalog, runtime, tables]);
   if (preferChain) {
     await entries;
     if (!state.activeEntryId && state.entries.length) {
@@ -6051,6 +6106,17 @@ function renderRuntime() {
 
 /* ---------- agent change review ---------- */
 
+async function loadCapabilities() {
+  const repoId = state.activeRepoId;
+  if (!repoId) return;
+  try {
+    const coverage = await api<Coverage>(`/api/repositories/${repoId}/capabilities`);
+    if (state.activeRepoId === repoId) state.coverage = coverage;
+  } catch {
+    if (state.activeRepoId === repoId) state.coverage = null;
+  }
+}
+
 async function loadReview(light = false) {
   const repoId = state.activeRepoId;
   if (!repoId || state.reviewSource !== "live") return;
@@ -6389,6 +6455,114 @@ function reviewMetric(label: string, value: string, hint: string): HTMLElement {
   return card;
 }
 
+function renderReviewCoverage(): HTMLElement | null {
+  const coverage = state.coverage;
+  if (!coverage) return null;
+  const details = el("details", "review-coverage");
+  const summary = el("summary", "review-coverage-summary");
+  const partial = coverage.levels.symbols !== "full" || coverage.levels.annotations === "source-only";
+  summary.append(
+    el("span", "review-coverage-title", "分析覆盖范围"),
+    badge(partial ? "部分覆盖" : "完整覆盖", partial ? "amber" : "green"),
+    el("span", "review-coverage-scope", coverage.scope || "当前仓库"),
+  );
+  if (coverage.symbols_files) {
+    summary.append(
+      el(
+        "span",
+        "review-coverage-stat",
+        `符号 ${fmt(coverage.symbols_with_symbols || 0)}/${fmt(coverage.symbols_files)} 文件`,
+      ),
+    );
+  }
+  details.append(summary);
+  const levels = el("div", "review-coverage-levels");
+  for (const [name, label] of [
+    ["symbols", "符号"],
+    ["call_graph", "调用链"],
+    ["annotations", "注解"],
+    ["parameter_bindings", "参数绑定"],
+    ["literals", "字面量"],
+    ["column_usage", "列使用"],
+    ["config", "配置"],
+    ["worktree", "工作区"],
+    ["runtime", "运行时"],
+  ] as const) {
+    const level = (coverage.levels as unknown as Record<string, string>)[name] || "unknown";
+    const item = el("span", `review-coverage-level ${level}`);
+    item.append(el("span", "", label), el("b", "", coverageLevelLabel(level)));
+    levels.append(item);
+  }
+  details.append(levels);
+  if (coverage.not_covered?.length) {
+    const list = el("ul", "review-coverage-notes");
+    for (const note of coverage.not_covered) list.append(el("li", "", note));
+    details.append(list);
+  }
+  if (coverage.unresolved_meaning) {
+    details.append(el("p", "review-coverage-note", coverage.unresolved_meaning));
+  }
+  return details;
+}
+
+function coverageLevelLabel(level: string): string {
+  const labels: Record<string, string> = {
+    full: "完整",
+    partial: "部分",
+    none: "无",
+    unknown: "未知",
+    "static-inferred": "静态推断",
+    "source-only": "仅源码",
+    "source+bytecode": "源码+字节码",
+    "source+bytecode-if-built": "有 class 才补",
+    "controller-only": "仅 Controller",
+    "repo-keys-only": "仓库键",
+    "not-checked": "未校验",
+  };
+  return labels[level] || level;
+}
+
+function reviewPolicyBadges(entry: DshTurnEntrypoint): HTMLElement[] {
+  const policy = entry.policy;
+  if (!policy) return [];
+  const badges: HTMLElement[] = [];
+  if (policy.auth === "permit_all") {
+    const node = badge("免登录", "red");
+    node.title = (policy.auth_evidence || []).join("；") || "入口未要求登录";
+    badges.push(node);
+  } else if (policy.auth === "guarded") {
+    const node = badge("需鉴权", "green");
+    node.title = (policy.auth_evidence || []).join("；") || "入口有鉴权注解";
+    badges.push(node);
+  } else if (policy.auth === "unknown") {
+    const node = badge("鉴权未知", "amber");
+    node.title = (policy.auth_evidence || []).join("；") || "源码中未找到鉴权声明";
+    badges.push(node);
+  }
+  if (policy.transactional) {
+    const node = badge("事务", "blue");
+    node.title = (policy.transaction_evidence || []).join("；") || "入口带事务注解";
+    badges.push(node);
+  }
+  if (policy.tenant_ignore) badges.push(badge("忽略租户", "amber"));
+  if (policy.permissions?.length) {
+    const node = badge(`权限 ${policy.permissions.length}`, "");
+    node.title = policy.permissions.join("、");
+    badges.push(node);
+  }
+  if (policy.bytecode_stale) {
+    const node = badge("字节码过期", "amber");
+    node.title = policy.bytecode_note || "源码比 class 新，未合并字节码注解";
+    badges.push(node);
+  }
+  return badges;
+}
+
+function appendReviewCoverage(box: HTMLElement) {
+  const coverage = renderReviewCoverage();
+  if (coverage) box.append(coverage);
+}
+
 function renderReviewOverview() {
   const box = $("#review-overview-body");
   if (!box) return;
@@ -6417,6 +6591,7 @@ function renderReviewOverview() {
     }
     if (report.files.length > 3) files.append(el("span", "review-overview-more", `另有 ${report.files.length - 3} 个文件`));
     box.replaceChildren(line, files);
+    appendReviewCoverage(box);
     return;
   }
   const session = report.session!;
@@ -6435,6 +6610,7 @@ function renderReviewOverview() {
   }
   if (report.files.length > 3) files.append(el("span", "review-overview-more", `另有 ${report.files.length - 3} 个文件`));
   box.replaceChildren(line, files);
+  appendReviewCoverage(box);
 }
 
 function renderReviewEmpty(): HTMLElement {
@@ -7233,6 +7409,7 @@ function renderReviewImpactEntry(report: ReviewReport, entry: DshTurnEntrypoint)
     el("span", `review-trace-badge ${relation}`, reviewTraceLabel(relation as ReviewTraceRelation)),
     el("span", "review-impact-confidence", `依据：${entry.impact_confidence === "symbol" ? "源码符号" : entry.impact_confidence === "file" ? "文件级" : entry.impact_confidence === "graph" ? "流程结构" : "推断"}`),
     el("span", "", `变更节点 ${changed.length} · 副作用 ${changedSide.length}/${side.length}`),
+    ...reviewPolicyBadges(entry),
   );
   for (const limit of limits.slice(0, 3)) {
     const tag = el("span", `review-entry-limit category-${limit.category}`, limit.label);
@@ -12401,6 +12578,22 @@ function renderJvm() {
   if (state.jvmDetail) renderJvmClassDetail();
 }
 
+function annotationChips(annotations: AnnotationFact[] | undefined): HTMLElement | null {
+  if (!annotations?.length) return null;
+  const wrap = el("div", "jvm-annotations");
+  for (const annotation of annotations) {
+    const chip = el("span", "jvm-annotation");
+    chip.title = annotation.raw || `@${annotation.name}`;
+    chip.append(el("code", "jvm-annotation-name", `@${annotation.name}`));
+    if (annotation.values?.length) {
+      chip.append(el("span", "jvm-annotation-value", annotation.values.join(", ")));
+    }
+    chip.append(el("span", `jvm-annotation-source ${annotation.from_bytecode ? "bytecode" : "source"}`, annotation.from_bytecode ? "字节码" : "源码"));
+    wrap.append(chip);
+  }
+  return wrap;
+}
+
 function compactPackage(packageName: string): string {
   if (!packageName) return "default";
   const parts = packageName.split(".").filter(Boolean);
@@ -12497,6 +12690,12 @@ function renderJvmClassDetail() {
   flags.append(badge(`${fmt(detail.methods.length)} 方法`), badge(`${fmt(detail.fields.length)} 字段`));
   if (detail.source_file) flags.append(badge("源码可定位", "green"));
   else flags.append(badge("仅 class", "amber"));
+  if (detail.modified) {
+    const built = new Date(detail.modified).toLocaleString();
+    const node = badge("class 时间", "");
+    node.title = `class 文件修改时间：${built}`;
+    flags.append(node);
+  }
   identity.append(flags);
   const actions = el("div", "jvm-class-actions");
   if (detail.source_file) {
@@ -12512,6 +12711,12 @@ function renderJvmClassDetail() {
   file.title = detail.class_file;
   file.append(el("span", "jvm-label", "class "), detail.class_file.split("/").pop() || detail.class_file);
   box.append(file);
+  const classAnnotations = annotationChips(detail.annotations);
+  if (classAnnotations) {
+    const section = el("section", "jvm-detail-section");
+    section.append(el("div", "jvm-detail-title", `类注解 · ${detail.annotations?.length || 0}`), classAnnotations);
+    box.append(section);
+  }
 
   const hierarchy = el("div", "jvm-hierarchy");
   if (detail.super_name) {
@@ -12547,6 +12752,8 @@ function renderJvmClassDetail() {
         el("code", "jvm-field-signature", field.signature),
         el("code", "jvm-field-descriptor", field.descriptor),
       );
+      const annotations = annotationChips(field.annotations);
+      if (annotations) row.append(annotations);
       list.append(row);
     }
     fields.append(list);
@@ -12575,10 +12782,19 @@ function renderJvmClassDetail() {
           methodHead.append(el("span", "jvm-method-line", `:${method.line}`));
         }
       }
+      const annotations = annotationChips(method.annotations);
+      if (annotations) methodHead.append(annotations);
       card.append(methodHead);
       const descriptor = el("div", "jvm-method-descriptor");
       descriptor.append(el("span", "jvm-label", "描述符 "), method.descriptor);
       card.append(descriptor);
+      const parameterAnnotations = (method.param_annotations || []).flat();
+      const parameterEvidence = annotationChips(parameterAnnotations);
+      if (parameterEvidence) {
+        const row = el("div", "jvm-param-annotations");
+        row.append(el("span", "jvm-label", "参数注解 "), parameterEvidence);
+        card.append(row);
+      }
       if (method.calls.length) {
         const calls = el("div", "jvm-calls");
         for (const call of method.calls) {

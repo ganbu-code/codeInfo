@@ -4864,3 +4864,31 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
   #review-view .review-impact-compact .review-impact-line { padding-right: 12px; }
   #review-view .review-impact-compact .review-impact-line::after { position: static; display: block; margin-top: 7px; transform: none; }
 }
+
+/* 覆盖范围与注解来源：把后端证据直接放在审阅首屏和 class 详情里。 */
+.review-coverage { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+.review-coverage-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; cursor: pointer; list-style: none; }
+.review-coverage-summary::-webkit-details-marker { display: none; }
+.review-coverage-summary::before { content: "▸"; color: var(--faint); font-size: 9px; }
+.review-coverage[open] .review-coverage-summary::before { content: "▾"; }
+.review-coverage-title { color: var(--ink); font-size: 10px; font-weight: 600; }
+.review-coverage-scope { color: var(--muted); font: 8.5px/1.4 var(--mono); }
+.review-coverage-stat { color: var(--faint); font-size: 8.5px; }
+.review-coverage-levels { display: flex; flex-wrap: wrap; gap: 4px; margin: 7px 0 0 13px; }
+.review-coverage-level { display: inline-flex; gap: 4px; align-items: center; padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 8.5px; }
+.review-coverage-level b { font-weight: 600; }
+.review-coverage-level.full { border-color: #b9d8c8; color: #2d6a4f; background: #f2faf5; }
+.review-coverage-level.partial { border-color: #e7d3a5; color: #8a641c; background: #fffaf0; }
+.review-coverage-level.none, .review-coverage-level.unknown { color: var(--faint); }
+.review-coverage-notes { margin: 7px 0 0 13px; padding-left: 15px; color: var(--muted); font-size: 9px; line-height: 1.6; }
+.review-coverage-note { margin: 6px 0 0 13px; color: var(--faint); font-size: 9px; line-height: 1.6; }
+
+.jvm-annotations { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.jvm-annotation { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 5px; border: 1px solid #d7e3df; border-radius: 4px; background: #f7fbfa; color: #3d6661; font-size: 8.5px; }
+.jvm-annotation-name { color: #2f5f58; font: 8.5px/1.4 var(--mono); }
+.jvm-annotation-value { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 8.5px/1.4 var(--mono); }
+.jvm-annotation-source { padding: 0 3px; border-radius: 3px; font-size: 8px; }
+.jvm-annotation-source.bytecode { color: #6b4b12; background: #fbf0d9; }
+.jvm-annotation-source.source { color: #2d6a4f; background: #eaf6ef; }
+.jvm-param-annotations { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }
+.jvm-param-annotations .jvm-annotations { margin-top: 0; }
