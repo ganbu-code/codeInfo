@@ -5,7 +5,9 @@
 //! 编译后才确定的类层级、接口实现和方法签名。
 
 use cafebabe::ClassAccessFlags;
-use cafebabe::attributes::AttributeData;
+use cafebabe::attributes::{
+    Annotation as CafeAnnotation, AnnotationElementValue, AttributeData, AttributeInfo,
+};
 use cafebabe::bytecode::Opcode;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +30,7 @@ pub struct JvmClass {
     /// 相对于仓库根目录的 class 文件路径，例如 `module/target/classes/...class`。
     pub class_file: String,
     pub is_interface: bool,
+    pub annotations: Vec<JvmAnnotation>,
     pub methods: Vec<JvmMethod>,
     pub fields: Vec<JvmField>,
 }
@@ -43,6 +46,7 @@ pub struct JvmMethod {
     pub is_static: bool,
     pub max_stack: u16,
     pub max_locals: u16,
+    pub annotations: Vec<JvmAnnotation>,
     pub calls: Vec<JvmCall>,
     pub allocations: Vec<JvmAllocation>,
     pub field_accesses: Vec<JvmFieldAccess>,
@@ -78,6 +82,22 @@ pub struct JvmField {
     pub name: String,
     pub descriptor: String,
     pub signature: String,
+    pub annotations: Vec<JvmAnnotation>,
+}
+
+/// 编译后注解事实。`name` 使用全限定名，`values` 只保留字符串字面量，
+/// 避免把 `method=RequestMethod.GET` 之类枚举值误当成路径。
+#[derive(Clone, Debug, Default)]
+pub struct JvmAnnotation {
+    pub name: String,
+    pub values: Vec<String>,
+    pub raw: String,
+}
+
+impl JvmAnnotation {
+    pub fn simple_name(&self) -> &str {
+        self.name.rsplit('.').next().unwrap_or(&self.name)
+    }
 }
 
 struct CachedJvm {
@@ -223,6 +243,101 @@ impl JvmProject {
     }
 }
 
+fn annotations_from_attributes(attributes: &[AttributeInfo<'_>]) -> Vec<JvmAnnotation> {
+    let mut out = Vec::new();
+    for attribute in attributes {
+        let annotations = match &attribute.data {
+            AttributeData::RuntimeVisibleAnnotations(annotations)
+            | AttributeData::RuntimeInvisibleAnnotations(annotations) => annotations,
+            _ => continue,
+        };
+        for annotation in annotations {
+            let converted = jvm_annotation(annotation);
+            if !out
+                .iter()
+                .any(|existing: &JvmAnnotation| existing.name == converted.name)
+            {
+                out.push(converted);
+            }
+        }
+    }
+    out
+}
+
+fn jvm_annotation(annotation: &CafeAnnotation<'_>) -> JvmAnnotation {
+    let name = annotation_type_name(&annotation.type_descriptor.to_string());
+    let simple = name.rsplit('.').next().unwrap_or(&name);
+    let mut values = Vec::new();
+    let mut parts = Vec::new();
+    for element in &annotation.elements {
+        let value = annotation_value_text(&element.value);
+        parts.push(format!("{}={value}", element.name));
+        collect_annotation_string_values(&element.value, &mut values);
+    }
+    let raw = if parts.is_empty() {
+        format!("@{simple}")
+    } else {
+        format!("@{simple}({})", parts.join(", "))
+    };
+    JvmAnnotation { name, values, raw }
+}
+
+fn annotation_type_name(descriptor: &str) -> String {
+    let raw = descriptor
+        .strip_prefix('L')
+        .and_then(|value| value.strip_suffix(';'))
+        .unwrap_or(descriptor);
+    normalize_class_name(raw)
+}
+
+fn annotation_value_text(value: &AnnotationElementValue<'_>) -> String {
+    match value {
+        AnnotationElementValue::ByteConstant(value)
+        | AnnotationElementValue::IntConstant(value)
+        | AnnotationElementValue::ShortConstant(value) => value.to_string(),
+        AnnotationElementValue::CharConstant(value) => char::from_u32(*value as u32)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| value.to_string()),
+        AnnotationElementValue::DoubleConstant(value) => value.to_string(),
+        AnnotationElementValue::FloatConstant(value) => value.to_string(),
+        AnnotationElementValue::LongConstant(value) => value.to_string(),
+        AnnotationElementValue::BooleanConstant(value) => (*value != 0).to_string(),
+        AnnotationElementValue::StringConstant(value) => value.to_string(),
+        AnnotationElementValue::EnumConstant {
+            type_name,
+            const_name,
+        } => {
+            let type_name = annotation_type_name(&type_name.to_string());
+            let simple = type_name.rsplit('.').next().unwrap_or(&type_name);
+            format!("{simple}.{const_name}")
+        }
+        AnnotationElementValue::ClassLiteral { class_name } => {
+            normalize_class_name(class_name.as_ref())
+        }
+        AnnotationElementValue::AnnotationValue(annotation) => {
+            let nested = jvm_annotation(annotation);
+            nested.raw
+        }
+        AnnotationElementValue::ArrayValue(values) => values
+            .iter()
+            .map(annotation_value_text)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn collect_annotation_string_values(value: &AnnotationElementValue<'_>, out: &mut Vec<String>) {
+    match value {
+        AnnotationElementValue::StringConstant(value) => out.push(value.to_string()),
+        AnnotationElementValue::ArrayValue(values) => {
+            for value in values {
+                collect_annotation_string_values(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn parse_class_robust(bytes: &[u8]) -> Option<cafebabe::ClassFile<'_>> {
     cafebabe::parse_class(bytes).ok().or_else(|| {
         // 个别方法可能包含当前解析器不认识的字节码；至少保留类层级和方法签名。
@@ -255,6 +370,7 @@ fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmC
             name: field.name.to_string(),
             descriptor: field.descriptor.to_string(),
             signature: descriptor_to_signature(&field.descriptor.to_string()),
+            annotations: annotations_from_attributes(&field.attributes),
         })
         .collect();
     let methods = class
@@ -268,6 +384,7 @@ fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmC
         interfaces,
         class_file: class_file.to_string(),
         is_interface: class.access_flags.contains(ClassAccessFlags::INTERFACE),
+        annotations: annotations_from_attributes(&class.attributes),
         methods,
         fields,
     })
@@ -361,6 +478,7 @@ fn parse_method(method: &cafebabe::MethodInfo<'_>) -> Option<JvmMethod> {
             .contains(cafebabe::MethodAccessFlags::STATIC),
         max_stack,
         max_locals,
+        annotations: annotations_from_attributes(&method.attributes),
         calls,
         allocations,
         field_accesses,
@@ -565,6 +683,36 @@ mod tests {
         assert_eq!(
             normalize_class_name("com/acme/Outer$Inner"),
             "com.acme.Outer.Inner"
+        );
+    }
+
+    #[test]
+    fn normalizes_annotation_descriptors() {
+        assert_eq!(
+            annotation_type_name("Lorg/springframework/web/bind/annotation/RequestMapping;"),
+            "org.springframework.web.bind.annotation.RequestMapping"
+        );
+        let annotation = JvmAnnotation {
+            name: "org.springframework.web.bind.annotation.RequestMapping".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(annotation.simple_name(), "RequestMapping");
+    }
+
+    #[test]
+    fn keeps_only_annotation_string_values() {
+        let value = AnnotationElementValue::ArrayValue(vec![
+            AnnotationElementValue::StringConstant(std::borrow::Cow::Borrowed("/api/v1")),
+            AnnotationElementValue::BooleanConstant(1),
+        ]);
+        let mut values = Vec::new();
+        collect_annotation_string_values(&value, &mut values);
+        assert_eq!(values, vec!["/api/v1"]);
+        assert_eq!(
+            annotation_value_text(&AnnotationElementValue::StringConstant(
+                std::borrow::Cow::Borrowed("/api/v1")
+            )),
+            "/api/v1"
         );
     }
 
