@@ -81,6 +81,8 @@ get_jvm_trace(repo_id, entry)     # 需要 JVM 级证据
 
 `get_impact` 返回的 `summary` 包含变更文件、测试、表、未解析数量；`get_chain` 的节点和边默认截断，结果里会明确标记 `truncated`。
 
+`get_chain` 的 `tables` 表示链路触达的表，`side_effects` 才表示真实副作用：Redis、外部服务以及数据库写表（形如 `写表 doubao_account`）。`SELECT ... FOR UPDATE` 按加锁读处理，归为 `READS`，不归为 `WRITES`。
+
 ## 结果形态
 
 MCP 的 `tools/call` 同时返回：

@@ -50,7 +50,7 @@
 - `nodes`：`entry` / `method` / `mapper` / `repository` / `table` / `cache` / `external` / `unresolved`；
 - `edges`：`ENTRY` / `CALL` / `CALL_IMPL` / `READS` / `WRITES` / `CACHES` / `EXTERNAL` / `UNRESOLVED`，每条带证据和置信度；
 - `tables`：链路触达的表；
-- `side_effects`：Redis、外部服务等；
+- `side_effects`：Redis、外部服务、数据库写表等；写表项形如 `写表 doubao_account`；
 - `unresolved`：静态分析无法确认的目标；
 - `jvm`：节点 id 到编译证据的映射；
 - `jvm_classes`：本次链路加载的 JVM class 数量。
