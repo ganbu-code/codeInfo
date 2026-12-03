@@ -126,6 +126,16 @@ GET /api/v1/account-context
 
 页面左下角“自动接入”可以为 DSH、Claude Code、Codex 写入本地 Hook，把工具调用、每轮文件变更和模型思考摘要回显到审阅面板。Hook 只发送归一化摘要，不发送文件内容或 token。
 
+### MCP
+
+`codeinfo mcp` 是只读 stdio MCP Server，Agent 可以直接查询仓库、入口、影响、调用链和 JVM 证据。它复用本地 SQLite 和 `ChainEngine`，不要求 Web 服务常驻。
+
+```bash
+codeinfo mcp
+```
+
+配置方式、工具列表和安全边界见 [docs/mcp.md](docs/mcp.md)。
+
 ## 怎么实现
 
 ```text
@@ -234,6 +244,7 @@ npm run build            # 前端构建
 ## API 与集成
 
 - [HTTP API 与 WebSocket 事件](docs/api.md)
+- [MCP 接入](docs/mcp.md)
 - [DSH Hooks](integrations/dsh-codeinfo-hooks/README.md)
 - [DSH 自动接入](integrations/dsh-onboarding/)
 
