@@ -9,13 +9,15 @@ use cafebabe::attributes::{
     Annotation as CafeAnnotation, AnnotationElementValue, AttributeData, AttributeInfo,
 };
 use cafebabe::bytecode::Opcode;
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Default)]
 pub struct JvmProject {
@@ -110,22 +112,142 @@ impl JvmAnnotation {
 struct CachedJvm {
     fingerprint: u64,
     project: Arc<JvmProject>,
+    /// watcher 收到 class 变更后置 true；为 None 时不允许走快路径。
+    dirty: Arc<AtomicBool>,
+    watcher: Option<RecommendedWatcher>,
+    verified_at: Instant,
+    approx_bytes: usize,
 }
 
-static JVM_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedJvm>>> = OnceLock::new();
+const CACHE_TRUST_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_CACHE_ENTRIES: usize = 3;
+const DEFAULT_CACHE_BYTES: usize = 512 * 1024 * 1024;
+
+struct JvmCache {
+    entries: HashMap<PathBuf, CachedJvm>,
+    lru: VecDeque<PathBuf>,
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl JvmCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+            bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn from_env() -> Self {
+        let entries = std::env::var("CODEINFO_JVM_CACHE_ENTRIES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(DEFAULT_CACHE_ENTRIES);
+        let megabytes = std::env::var("CODEINFO_JVM_CACHE_MB")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_CACHE_BYTES / (1024 * 1024));
+        Self::new(entries, megabytes.saturating_mul(1024 * 1024))
+    }
+
+    fn get(&mut self, key: &Path) -> Option<&CachedJvm> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.touch(key);
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: PathBuf, value: CachedJvm) {
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.approx_bytes);
+            self.lru.retain(|item| item != &key);
+        }
+        self.bytes = self.bytes.saturating_add(value.approx_bytes);
+        self.lru.push_back(key.clone());
+        self.entries.insert(key, value);
+        self.evict();
+    }
+
+    fn touch(&mut self, key: &Path) {
+        if let Some(position) = self.lru.iter().position(|item| item == key) {
+            self.lru.remove(position);
+        }
+        self.lru.push_back(key.to_path_buf());
+    }
+
+    fn evict(&mut self) {
+        while self.entries.len() > self.max_entries || self.bytes > self.max_bytes {
+            let Some(key) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(removed.approx_bytes);
+            }
+        }
+    }
+}
+
+static JVM_CACHE: OnceLock<Mutex<JvmCache>> = OnceLock::new();
 
 impl JvmProject {
+    /// 给 LRU 的保守内存估算。用于避免把几百 MB 的 JvmProject 无限期留在进程里；
+    /// 不追求精确，但字符串、集合容量和结构体本身都要计入。
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<Self>();
+        for class in self.classes.values() {
+            total = total.saturating_add(std::mem::size_of::<JvmClass>());
+            total = total.saturating_add(class.name.len());
+            total = total.saturating_add(class.class_file.len());
+            total = total.saturating_add(class.annotations.capacity() * 96);
+            total =
+                total.saturating_add(class.methods.capacity() * std::mem::size_of::<JvmMethod>());
+            total = total.saturating_add(class.fields.capacity() * std::mem::size_of::<JvmField>());
+            for method in &class.methods {
+                total = total.saturating_add(method.name.len());
+                total = total.saturating_add(method.descriptor.len());
+                total = total.saturating_add(method.signature.len());
+                total =
+                    total.saturating_add(method.calls.capacity() * std::mem::size_of::<JvmCall>());
+                total = total.saturating_add(
+                    method.allocations.capacity() * std::mem::size_of::<JvmAllocation>(),
+                );
+                total = total.saturating_add(
+                    method.field_accesses.capacity() * std::mem::size_of::<JvmFieldAccess>(),
+                );
+            }
+        }
+        total
+    }
+
     /// 扫描仓库内所有 `.class`。没有编译产物时返回空模型，链路会自动回退到源码。
     ///
     /// 同一个仓库的 class 快照（路径、大小、mtime）不变时复用上次解析结果；
     /// class 产物变化会改变指纹，从而触发重新解析。
     pub fn from_root(root: &Path) -> Arc<Self> {
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let cache = JVM_CACHE.get_or_init(|| Mutex::new(JvmCache::from_env()));
+
+        // 快路径：watcher 活着、未标脏、且在信任窗口内，不扫描 class 树。
+        if let Ok(mut cache) = cache.lock()
+            && let Some(cached) = cache.get(&key)
+            && cached.watcher.is_some()
+            && !cached.dirty.load(Ordering::Relaxed)
+            && cached.verified_at.elapsed() < CACHE_TRUST_TTL
+        {
+            return Arc::clone(&cached.project);
+        }
+
         let files = collect_class_files(root);
         let fingerprint = class_fingerprint(root, &files);
-        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let cache = JVM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Ok(cache) = cache.lock()
+        if let Ok(mut cache) = cache.lock()
             && let Some(cached) = cache.get(&key)
+            && cached.watcher.is_some()
+            && !cached.dirty.load(Ordering::Relaxed)
             && cached.fingerprint == fingerprint
         {
             return Arc::clone(&cached.project);
@@ -155,12 +277,18 @@ impl JvmProject {
             project.insert(parsed, relative.contains("test-classes"));
         }
         let project = Arc::new(project);
+        let dirty = Arc::new(AtomicBool::new(false));
+        let watcher = start_class_watcher(&class_watch_roots(root, &files), Arc::clone(&dirty));
         if let Ok(mut cache) = cache.lock() {
             cache.insert(
                 key,
                 CachedJvm {
                     fingerprint,
                     project: Arc::clone(&project),
+                    dirty,
+                    watcher,
+                    verified_at: Instant::now(),
+                    approx_bytes: project.estimated_bytes(),
                 },
             );
         }
@@ -672,7 +800,74 @@ fn class_fingerprint(root: &Path, files: &[PathBuf]) -> u64 {
     hasher.finish()
 }
 
+fn class_watch_roots(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = BTreeSet::new();
+    for path in files {
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let mut prefix = PathBuf::new();
+        let mut watched = None;
+        for component in relative.components() {
+            let name = component.as_os_str().to_string_lossy();
+            prefix.push(component);
+            if matches!(name.as_ref(), "target" | "build" | "out" | "bin") {
+                watched = Some(root.join(&prefix));
+                break;
+            }
+        }
+        match watched.or_else(|| path.parent().map(Path::to_path_buf)) {
+            Some(path) => {
+                roots.insert(path);
+            }
+            None => {}
+        }
+    }
+    roots.into_iter().collect()
+}
+
+fn start_class_watcher(roots: &[PathBuf], dirty: Arc<AtomicBool>) -> Option<RecommendedWatcher> {
+    if roots.is_empty() {
+        return None;
+    }
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result
+            && event.paths.iter().any(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "class")
+            })
+        {
+            dirty.store(true, Ordering::Relaxed);
+        }
+    })
+    .ok()?;
+    for root in roots {
+        watcher.watch(root, RecursiveMode::Recursive).ok()?;
+    }
+    Some(watcher)
+}
+
+#[cfg(test)]
+static CLASS_SCAN_COUNTS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
+#[cfg(test)]
+fn note_class_scan(root: &Path) {
+    let counts = CLASS_SCAN_COUNTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut counts) = counts.lock() {
+        *counts.entry(root.to_path_buf()).or_default() += 1;
+    }
+}
+
+#[cfg(test)]
+fn class_scan_count(root: &Path) -> usize {
+    CLASS_SCAN_COUNTS
+        .get()
+        .and_then(|counts| counts.lock().ok())
+        .and_then(|counts| counts.get(root).copied())
+        .unwrap_or(0)
+}
+
 fn collect_class_files(root: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    note_class_scan(root);
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(directory) = stack.pop() {
@@ -921,5 +1116,89 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["com.acme.Child", "com.acme.ServiceImpl"]
         );
+    }
+    fn cached_project(bytes: usize) -> CachedJvm {
+        CachedJvm {
+            fingerprint: 0,
+            project: Arc::new(JvmProject::default()),
+            dirty: Arc::new(AtomicBool::new(false)),
+            watcher: None,
+            verified_at: Instant::now(),
+            approx_bytes: bytes,
+        }
+    }
+
+    #[test]
+    fn lru_evicts_least_recently_used_entry() {
+        let mut cache = JvmCache::new(2, 1024);
+        cache.insert(PathBuf::from("/repo/a"), cached_project(10));
+        cache.insert(PathBuf::from("/repo/b"), cached_project(10));
+        assert!(cache.get(Path::new("/repo/a")).is_some());
+        cache.insert(PathBuf::from("/repo/c"), cached_project(10));
+        assert!(cache.get(Path::new("/repo/a")).is_some());
+        assert!(cache.get(Path::new("/repo/c")).is_some());
+        assert!(cache.get(Path::new("/repo/b")).is_none());
+    }
+
+    #[test]
+    fn lru_evicts_when_byte_budget_is_exceeded() {
+        let mut cache = JvmCache::new(10, 50);
+        cache.insert(PathBuf::from("/repo/a"), cached_project(40));
+        cache.insert(PathBuf::from("/repo/b"), cached_project(20));
+        assert!(cache.get(Path::new("/repo/a")).is_none());
+        assert!(cache.get(Path::new("/repo/b")).is_some());
+        assert!(cache.bytes <= 50);
+    }
+
+    #[test]
+    fn cache_hit_does_not_rescan_class_tree_with_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let classes = dir.path().join("target/classes/demo");
+        std::fs::create_dir_all(&classes).unwrap();
+        // 内容不重要；这里验证的是扫描次数与缓存快路径。
+        std::fs::write(classes.join("Demo.class"), b"not-a-real-class").unwrap();
+
+        let root = dir.path();
+        let first = JvmProject::from_root(root);
+        assert_eq!(class_scan_count(root), 1);
+        let second = JvmProject::from_root(root);
+        assert_eq!(class_scan_count(root), 1, "缓存命中时不应再遍历 class 树");
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn class_change_marks_cache_dirty_and_rescans() {
+        let dir = tempfile::tempdir().unwrap();
+        let classes = dir.path().join("target/classes/demo");
+        std::fs::create_dir_all(&classes).unwrap();
+        let class_path = classes.join("Demo.class");
+        std::fs::write(&class_path, b"first").unwrap();
+        let root = dir.path();
+        let _ = JvmProject::from_root(root);
+        assert_eq!(class_scan_count(root), 1);
+
+        std::fs::write(&class_path, b"second").unwrap();
+        let mut rescanned = false;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let _ = JvmProject::from_root(root);
+            if class_scan_count(root) >= 2 {
+                rescanned = true;
+                break;
+            }
+        }
+        assert!(rescanned, "class 变更后 watcher 应把缓存标脏并触发重扫");
+    }
+
+    #[test]
+    fn class_watch_roots_prefer_build_directories() {
+        let root = Path::new("/repo");
+        let files = vec![
+            PathBuf::from("/repo/module/target/classes/demo/A.class"),
+            PathBuf::from("/repo/module/build/classes/java/main/demo/B.class"),
+        ];
+        let roots = class_watch_roots(root, &files);
+        assert!(roots.contains(&PathBuf::from("/repo/module/target")));
+        assert!(roots.contains(&PathBuf::from("/repo/module/build")));
     }
 }
