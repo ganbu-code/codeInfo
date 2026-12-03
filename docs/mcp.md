@@ -57,31 +57,88 @@ env:     CODEINFO_DATA_DIR=/absolute/path/to/codeInfo/data
 
 ## 工具
 
+### 仓库定位
+
 | 工具 | 用途 |
 | --- | --- |
 | `list_repositories` | 列出已登记仓库，返回 `repo_id` |
+| `get_repository_overview` | 工程导读：文件/符号/语言/模块、业务域、表、启动类、阅读入口 |
+| `get_repository_runtime` | 运行时装配：启动类、Bean、定时任务、MQ、Feign、中间件、配置键名 |
+| `list_modules` | 功能模块及文件/符号数量，返回 `module_id` |
+| `get_module` | 模块文件、符号、出入依赖、调用边、机制和最近变更 |
+| `search_symbols` | 按名称、签名、路径搜索符号，返回文件和行号 |
+| `read_source` | 读取仓库相对路径的源码片段，带行号 |
+| `list_tables` | 源码推断的表结构：列、主键、逻辑删除、实体关系 |
+| `list_changes` | 最近索引到的文件变更和符号变化 |
+
+### 入口与流程
+
+| 工具 | 用途 |
+| --- | --- |
 | `list_entrypoints` | 列出 HTTP 入口，返回 `entry`、控制器、文件、行号 |
 | `get_impact` | 按入口返回变更文件、候选测试、表、未解析项 |
-| `get_chain` | 返回调用链节点、边、证据、置信度、未解析项 |
-| `get_jvm_trace` | 返回 JVM 栈帧/对象/类加载静态推演 |
+| `get_chain` | 调用链节点、边、证据、置信度、`unresolved` |
+| `get_flow` | 业务流程图 IR，可附加 Python 消费端 |
+| `get_cfg` | 方法级控制流：分支、循环、跨方法展开 |
+| `get_jvm_trace` | JVM 栈帧/对象/类加载静态推演 |
+| `list_jvm_classes` | 编译产物中的 JVM class 列表 |
+| `get_jvm_class` | JVM class 的字段、方法、调用点和实现类 |
+
+### 业务与审阅
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_features` | 按业务功能聚合入口，返回功能 ID、入口数和产物 |
+| `get_feature` | 功能详情：入口、请求/响应契约、主流程、流程图 |
+| `get_review` | 最近一次 Agent/工作区审阅：diff、受影响入口、风险、测试 |
+| `get_review_file` | 最近一次审阅中单个文件的 before/after 和 diff |
+| `get_commit_review` | 指定 commit 的审阅；需要生成快照，通常比 `get_review` 慢 |
+| `get_commit_review_file` | 指定 commit 中单个文件的 before/after 和 diff |
+| `get_python_flow` | Python 仓库的跨文件业务流 |
+| `get_git_map` | Git 分支/提交拓扑，可限定分支 |
 
 ### 推荐调用顺序
+
+新仓库先建立全局认识：
 
 ```text
 list_repositories
   ↓
-list_entrypoints(repo_id)
+get_repository_overview          # 业务域、表、启动类
   ↓
-get_impact(repo_id, entry)        # 影响面优先
+list_modules / list_features     # 找模块
   ↓
-get_chain(repo_id, entry)         # 需要解释为什么影响
+search_symbols                   # 找类、方法、文件
   ↓
-get_jvm_trace(repo_id, entry)     # 需要 JVM 级证据
+read_source                      # 读实现
+```
+
+改接口或排影响：
+
+```text
+list_entrypoints(repo_id, query)
+  ↓
+get_impact                       # 变更文件、测试、表
+  ↓
+get_chain                        # 为什么影响
+  ↓
+get_flow / get_cfg               # 业务步骤、分支循环
+  ↓
+get_jvm_trace                    # 编译后证据
+```
+
+审阅：
+
+```text
+get_review                       # 最近一轮
+get_commit_review(sha)           # 指定提交
 ```
 
 `get_impact` 返回的 `summary` 包含变更文件、测试、表、未解析数量；`get_chain` 的节点和边默认截断，结果里会明确标记 `truncated`。
 
 `get_chain` 的 `tables` 表示链路触达的表，`side_effects` 才表示真实副作用：Redis、外部服务以及数据库写表（形如 `写表 doubao_account`）。`SELECT ... FOR UPDATE` 按加锁读处理，归为 `READS`，不归为 `WRITES`。
+
+`search_symbols` 返回的 `file` 可以直接传给 `read_source`；`read_source` 只允许仓库内文件，默认最多 160 行、单次最多 400 行。
 
 ## 结果形态
 
@@ -97,7 +154,7 @@ MCP 的 `tools/call` 同时返回：
 
 - 只读工具，不提供注册、删除、扫描、写文件能力；
 - 不执行被分析仓库的代码，不访问网络；
-- 不暴露任意文件系统路径，只按仓库 ID 和 entry 查询；
+- `read_source` 只允许仓库相对路径，并拒绝越界路径和超大文件，不提供任意文件系统读取；
 - 结果有数量和文本截断，避免把整张调用图塞进模型上下文；
 - MCP 进程本身不启动 HTTP 端口。
 

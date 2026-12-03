@@ -128,7 +128,7 @@ GET /api/v1/account-context
 
 ### MCP
 
-`codeinfo mcp` 是只读 stdio MCP Server，Agent 可以直接查询仓库、入口、影响、调用链和 JVM 证据。它复用本地 SQLite 和 `ChainEngine`，不要求 Web 服务常驻。
+`codeinfo mcp` 是只读 stdio MCP Server，Agent 可以直接做仓库导读、模块/符号搜索、读源码、表结构、入口影响、调用链、业务流、CFG、JVM 类和变更审阅。它复用本地 SQLite 和 `ChainEngine`，不要求 Web 服务常驻。
 
 ```bash
 codeinfo mcp
