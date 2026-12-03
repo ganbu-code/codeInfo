@@ -16,3 +16,6 @@ pub mod chain;
 
 #[path = "api/lib.rs"]
 pub mod api;
+
+#[path = "mcp/lib.rs"]
+pub mod mcp;

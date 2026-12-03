@@ -70,6 +70,26 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 创建进程内状态；HTTP 入口和 MCP stdio 入口共用，避免两套初始化漂移。
+    pub fn from_config(config: Arc<Config>) -> anyhow::Result<Self> {
+        let db = Arc::new(Db::open(&config.db_path())?);
+        let events = EventHub::new();
+        let indexer = Indexer::new(
+            db.clone(),
+            config.clone(),
+            events.clone(),
+            tokio::runtime::Handle::current(),
+        );
+        Ok(Self {
+            db,
+            config,
+            events,
+            indexer,
+            watchers: WatcherRegistry::new(),
+            chains: ChainEngine::default(),
+        })
+    }
+
     pub fn bootstrap(&self) {
         let repos = {
             let conn = self.db.read();
