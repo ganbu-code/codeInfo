@@ -62,12 +62,12 @@ code{{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break
     html.push_str(&render_svg(dossier, report));
     let _ = write!(
         html,
-        r#"<section class="panel"><h2>改动方法</h2><table><thead><tr><th>方法</th><th>变化</th><th>时间 / 空间</th><th>结构计数</th></tr></thead><tbody>"#
+        r#"<section class="panel"><h2>改动方法</h2><table><thead><tr><th>方法</th><th>变化</th><th>时间 / 空间</th><th>结构计数 / CFG</th></tr></thead><tbody>"#
     );
     for method in performance.methods.iter().take(12) {
         let _ = write!(
             html,
-            "<tr><td><code>{}:{}</code><br>{}</td><td>{}</td><td>{} / {}</td><td>{} 循环 · 深度 {} · 分配 {} · DB {} · IO {}</td></tr>",
+            "<tr><td><code>{}:{}</code><br>{}</td><td>{}</td><td>{} / {}</td><td>{} 循环 · 深度 {} · 分配 {} · DB {} · IO {}<br>CFG {} 节点 / {} 决策 / 圈复杂度 {}</td></tr>",
             esc(&method.file),
             method.start_line,
             esc(&method.name),
@@ -79,6 +79,9 @@ code{{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break
             method.metrics.allocation_sites,
             method.metrics.db_calls,
             method.metrics.io_calls,
+            method.metrics.cfg_nodes,
+            method.metrics.cfg_decisions,
+            method.metrics.cfg_cyclomatic,
         );
     }
     if performance.methods.is_empty() {

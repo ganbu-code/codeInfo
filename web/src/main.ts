@@ -1188,6 +1188,11 @@ interface DossierMethodPerformance {
     db_calls: number;
     locks: number;
     recursive_calls: number;
+    cfg_nodes: number;
+    cfg_edges: number;
+    cfg_decisions: number;
+    cfg_loops: number;
+    cfg_cyclomatic: number;
   };
 }
 
@@ -1209,6 +1214,11 @@ interface DossierPerformanceProfile {
     db_calls: number;
     locks: number;
     recursive_calls: number;
+    cfg_nodes: number;
+    cfg_edges: number;
+    cfg_decisions: number;
+    cfg_loops: number;
+    cfg_cyclomatic: number;
   };
 }
 
@@ -7728,6 +7738,7 @@ function renderReviewPerformance(): HTMLElement {
       `IO ${metrics.io_calls}`,
       `锁 ${metrics.locks}`,
       metrics.recursive_calls ? `递归 ${metrics.recursive_calls}` : "",
+      metrics.cfg_nodes ? `CFG ${metrics.cfg_nodes}/${metrics.cfg_edges} · 圈复杂度 ${metrics.cfg_cyclomatic}` : "CFG 未生成",
     ].filter(Boolean).join(" · ")));
     row.title = [...method.time.basis || [], ...method.space.basis || []].join("；") || "结构推断";
     row.append(el("div", "review-performance-method-link", "点击定位 diff / 行号"));
@@ -7760,6 +7771,9 @@ function renderReviewPerformance(): HTMLElement {
   }
   if (confidenceCounts.size) {
     evidence.append(el("span", "", `影响依据：${[...confidenceCounts.entries()].map(([key, count]) => `${key === "symbol" ? "符号" : key === "file" ? "文件" : key === "graph" ? "流程" : key === "module" ? "模块" : "未知"} ${count}`).join(" · ")}`));
+  }
+  if (aggregate.cfg_nodes) {
+    evidence.append(el("span", "", `CFG 汇总：节点 ${aggregate.cfg_nodes} · 决策 ${aggregate.cfg_decisions} · 循环 ${aggregate.cfg_loops} · 圈复杂度 ${aggregate.cfg_cyclomatic}`));
   }
   if (state.review) {
     evidence.append(el("span", "", `测试 ${state.review.tests.length} · 风险 ${state.review.risks.length}`));
@@ -10303,15 +10317,28 @@ function focusReviewDiffLine() {
       .find((node) => node.dataset.paneKey === paneKey);
     if (!article || !article.isConnected) return;
     const rows = [...article.querySelectorAll<HTMLElement>(".review-diff-line")];
-    const target = rows.find((row) => Number(row.dataset.newLine) === line)
+    const exact = rows.find((row) => Number(row.dataset.newLine) === line)
       || rows.find((row) => Number(row.dataset.oldLine) === line);
+    // 方法起点可能在 hunk 外（diff 只展示改动上下文）。精确命中失败时
+    // 定位最近的可见行，至少把用户带到包含该方法的 diff 片段。
+    const target = exact || rows
+      .filter((row) => row.dataset.newLine || row.dataset.oldLine)
+      .sort((left, right) => {
+        const leftLine = Number(left.dataset.newLine || left.dataset.oldLine);
+        const rightLine = Number(right.dataset.newLine || right.dataset.oldLine);
+        return Math.abs(leftLine - line) - Math.abs(rightLine - line);
+      })[0];
     if (!target) return;
     rows.forEach((row) => row.classList.remove("review-diff-target"));
     target.classList.add("review-diff-target");
     target.scrollIntoView({ block: "center", behavior: "smooth" });
-    state.reviewTargetLine = null;
+    // 给异步 render 一点时间复用高亮，随后释放目标行，避免后续滚动反复跳回。
+    setTimeout(() => {
+      if (state.reviewTargetLine === line) state.reviewTargetLine = null;
+    }, 1200);
   });
 }
+
 
 function renderReviewDiff() {
   const workspace = $("#diff-workspace");
@@ -10560,6 +10587,9 @@ function openDiffPane(
         state.reviewDetail = detail;
       }
       renderReviewDiff();
+      if (state.reviewActivePane === key && state.reviewTargetLine) {
+        requestAnimationFrame(focusReviewDiffLine);
+      }
     })
     .catch((error: any) => {
       const target = state.reviewPanes.find((candidate) => candidate.key === key);
@@ -10598,8 +10628,10 @@ function reviewPatchElement(patch: string): HTMLElement {
       newNo = String(newLine++);
     }
     const row = el("span", `review-diff-line review-diff-${tone}`);
-    if (oldNo) row.dataset.oldLine = oldNo;
-    if (newNo) row.dataset.newLine = newNo;
+    if (tone === "context" || tone === "add" || tone === "del") {
+      if (oldNo) row.dataset.oldLine = oldNo;
+      if (newNo) row.dataset.newLine = newNo;
+    }
     row.append(
       el("span", "review-diff-no", oldNo),
       el("span", "review-diff-no", newNo),

@@ -5,6 +5,7 @@
 //! 和锁。所有结论都带 `status=inferred`、低置信标记和源码行证据；没有方法
 //! 可分析时返回 unknown。
 
+use crate::frontend::cfg;
 use crate::frontend::reviews::review::{ReviewChangeSymbol, ReviewFile};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -116,8 +117,8 @@ fn profile_method(
         });
     }
     let analysis = analyze_source(&code, method_name, symbol.start_line);
-    let time = estimate_time(&analysis);
-    let space = estimate_space(&analysis);
+    let (mut time, mut space) = (estimate_time(&analysis), estimate_space(&analysis));
+    apply_cfg_cross_check(&analysis, &mut time, &mut space);
     let mut evidence = analysis.evidence.clone();
     for item in &mut evidence {
         if item.path.is_empty() {
@@ -146,12 +147,25 @@ fn profile_method(
     })
 }
 
+#[derive(Debug, Clone)]
+struct CfgSummary {
+    nodes: usize,
+    edges: usize,
+    decisions: usize,
+    loops: usize,
+    cyclomatic: usize,
+    truncated: bool,
+    first_decision_line: usize,
+    first_loop_line: usize,
+}
+
 #[derive(Debug, Default)]
 struct Analysis {
     metrics: StaticMetrics,
     log_loops: usize,
     allocations_in_loop: usize,
     collection_writes_in_loop: usize,
+    cfg: Option<CfgSummary>,
     evidence: Vec<DossierEvidence>,
 }
 
@@ -199,6 +213,35 @@ fn analyze_java_ast(code: &str, method_name: &str, base_line: usize) -> Option<A
         };
         visitor.walk(method, 0);
         visitor.analysis.metrics.lines = code.lines().count();
+        if let Some(cfg) = summarize_cfg(method, &wrapped, base_line, code_start_row, method_name) {
+            visitor.analysis.metrics.cfg_nodes = cfg.nodes;
+            visitor.analysis.metrics.cfg_edges = cfg.edges;
+            visitor.analysis.metrics.cfg_decisions = cfg.decisions;
+            visitor.analysis.metrics.cfg_loops = cfg.loops;
+            visitor.analysis.metrics.cfg_cyclomatic = cfg.cyclomatic;
+            visitor.analysis.evidence.push(DossierEvidence {
+                kind: "cfg".to_string(),
+                path: String::new(),
+                line: cfg
+                    .first_decision_line
+                    .max(cfg.first_loop_line)
+                    .max(base_line),
+                detail: format!(
+                    "CFG 交叉校验：{} 节点 / {} 边 / {} 决策 / {} 循环回边 / 圈复杂度 {}{}",
+                    cfg.nodes,
+                    cfg.edges,
+                    cfg.decisions,
+                    cfg.loops,
+                    cfg.cyclomatic,
+                    if cfg.truncated {
+                        "（节点预算截断）"
+                    } else {
+                        ""
+                    }
+                ),
+            });
+            visitor.analysis.cfg = Some(cfg);
+        }
         return Some(visitor.analysis);
     }
     None
@@ -218,6 +261,85 @@ fn find_method_node(node: Node) -> Option<Node> {
         }
     }
     None
+}
+
+fn summarize_cfg(
+    method: Node,
+    source: &str,
+    base_line: usize,
+    code_start_row: usize,
+    method_name: &str,
+) -> Option<CfgSummary> {
+    let body = method.child_by_field_name("body")?;
+    let graph = cfg::build(body, source, "", "__CodeInfoProbe", method_name, base_line);
+    let adjust = |line: usize| base_line + line.saturating_sub(1).saturating_sub(code_start_row);
+    let decisions = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "decision" || node.kind == "switch")
+        .count();
+    let loops = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "loop")
+        .count();
+    let first_decision_line = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == "decision" || node.kind == "switch")
+        .map(|node| adjust(node.line))
+        .unwrap_or(base_line);
+    let first_loop_line = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == "loop")
+        .map(|node| adjust(node.line))
+        .unwrap_or(base_line);
+    Some(CfgSummary {
+        nodes: graph.nodes.len(),
+        edges: graph.edges.len(),
+        decisions,
+        loops,
+        cyclomatic: 1 + decisions + loops,
+        truncated: graph.truncated,
+        first_decision_line,
+        first_loop_line,
+    })
+}
+
+fn apply_cfg_cross_check(analysis: &Analysis, time: &mut Complexity, space: &mut Complexity) {
+    let Some(cfg) = &analysis.cfg else {
+        time.basis.push(
+            "未生成 CFG（Java AST 未解析出方法体或解析失败），结论只来自 AST/行级结构".to_string(),
+        );
+        space
+            .basis
+            .push("未生成 CFG，空间结论只来自 AST/行级结构".to_string());
+        return;
+    };
+    let summary = format!(
+        "CFG 交叉校验：{} 个决策节点、{} 个循环回边、圈复杂度 {}",
+        cfg.decisions, cfg.loops, cfg.cyclomatic
+    );
+    time.basis.push(summary.clone());
+    space.basis.push(summary);
+    if cfg.loops != analysis.metrics.loops {
+        let mismatch = format!(
+            "CFG 循环数 {} 与 AST 循环数 {} 不一致，已降低置信度",
+            cfg.loops, analysis.metrics.loops
+        );
+        time.basis.push(mismatch.clone());
+        space.basis.push(mismatch);
+        time.confidence = "low".to_string();
+        space.confidence = "low".to_string();
+    }
+    if cfg.truncated {
+        time.basis
+            .push("CFG 节点预算截断，复杂度是下界".to_string());
+        space
+            .basis
+            .push("CFG 节点预算截断，空间结论是下界".to_string());
+    }
 }
 
 struct AstComplexity<'a> {
@@ -635,6 +757,11 @@ fn aggregate(methods: &[MethodPerformance]) -> AggregatePerformance {
             total.db_calls += method.metrics.db_calls;
             total.locks += method.metrics.locks;
             total.recursive_calls += method.metrics.recursive_calls;
+            total.cfg_nodes += method.metrics.cfg_nodes;
+            total.cfg_edges += method.metrics.cfg_edges;
+            total.cfg_decisions += method.metrics.cfg_decisions;
+            total.cfg_loops += method.metrics.cfg_loops;
+            total.cfg_cyclomatic = total.cfg_cyclomatic.max(method.metrics.cfg_cyclomatic);
             total
         });
     AggregatePerformance {
@@ -659,6 +786,11 @@ fn aggregate(methods: &[MethodPerformance]) -> AggregatePerformance {
         db_calls: metrics.db_calls,
         locks: metrics.locks,
         recursive_calls: metrics.recursive_calls,
+        cfg_nodes: metrics.cfg_nodes,
+        cfg_edges: metrics.cfg_edges,
+        cfg_decisions: metrics.cfg_decisions,
+        cfg_loops: metrics.cfg_loops,
+        cfg_cyclomatic: metrics.cfg_cyclomatic,
     }
 }
 
@@ -784,5 +916,28 @@ void walk(int n) {
         assert_eq!(analysis.metrics.max_loop_depth, 2);
         assert!(analysis.metrics.branches >= 1);
         assert_eq!(analysis.metrics.allocations_in_loop, 1);
+        let cfg = analysis.cfg.as_ref().expect("CFG should be built");
+        assert_eq!(cfg.loops, 2);
+        assert_eq!(cfg.decisions, 1);
+        assert!(cfg.nodes > 2 && cfg.edges > 2);
+        assert!(cfg.cyclomatic >= 4);
+    }
+
+    #[test]
+    fn cfg_cross_check_is_part_of_complexity_basis() {
+        let code = r#"
+void walk(int n) {
+    for (int i = 0; i < n; i++) {
+        if (i > 0) {
+            total++;
+        }
+    }
+}
+"#;
+        let analysis = analyze_source(code, "walk", 1);
+        let (mut time, mut space) = (estimate_time(&analysis), estimate_space(&analysis));
+        apply_cfg_cross_check(&analysis, &mut time, &mut space);
+        assert!(time.basis.iter().any(|item| item.contains("CFG 交叉校验")));
+        assert!(space.basis.iter().any(|item| item.contains("CFG 交叉校验")));
     }
 }

@@ -89,6 +89,17 @@ pub struct StaticMetrics {
     pub db_calls: usize,
     pub locks: usize,
     pub recursive_calls: usize,
+    /// 方法级控制流图（CFG）交叉校验；0 表示未生成。
+    #[serde(default)]
+    pub cfg_nodes: usize,
+    #[serde(default)]
+    pub cfg_edges: usize,
+    #[serde(default)]
+    pub cfg_decisions: usize,
+    #[serde(default)]
+    pub cfg_loops: usize,
+    #[serde(default)]
+    pub cfg_cyclomatic: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +132,16 @@ pub struct AggregatePerformance {
     pub db_calls: usize,
     pub locks: usize,
     pub recursive_calls: usize,
+    #[serde(default)]
+    pub cfg_nodes: usize,
+    #[serde(default)]
+    pub cfg_edges: usize,
+    #[serde(default)]
+    pub cfg_decisions: usize,
+    #[serde(default)]
+    pub cfg_loops: usize,
+    #[serde(default)]
+    pub cfg_cyclomatic: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -566,7 +566,7 @@ fn resources_answer(performance: &PerformanceProfile) -> DossierAnswer {
             "没有可分析方法，不能给出改动范围的资源画像。".to_string()
         } else {
             format!(
-                "改动方法 {} 个；静态计数：循环 {} 个、最大嵌套 {} 层、分配点 {} 个、循环内分配 {} 个、DB 调用 {} 个、IO 调用 {} 个、锁 {} 个。实际 CPU/峰值 RSS/GC 未测量。",
+                "改动方法 {} 个；静态计数：循环 {} 个、最大嵌套 {} 层、分配点 {} 个、循环内分配 {} 个、DB 调用 {} 个、IO 调用 {} 个、锁 {} 个；CFG 决策节点 {} 个、循环回边 {} 条、圈复杂度 {}。实际 CPU/峰值 RSS/GC 未测量。",
                 aggregate.changed_methods,
                 aggregate.loops,
                 aggregate.max_loop_depth,
@@ -574,7 +574,10 @@ fn resources_answer(performance: &PerformanceProfile) -> DossierAnswer {
                 aggregate.allocations_in_loop,
                 aggregate.db_calls,
                 aggregate.io_calls,
-                aggregate.locks
+                aggregate.locks,
+                aggregate.cfg_decisions,
+                aggregate.cfg_loops,
+                aggregate.cfg_cyclomatic
             )
         },
     );
@@ -610,20 +613,23 @@ fn performance_answer(performance: &PerformanceProfile) -> DossierAnswer {
             "没有改动方法可做复杂度推断；不提供性能数字。".to_string()
         } else {
             format!(
-                "改动范围静态推断：时间复杂度 {}，空间复杂度 {}；置信度 {}。运行性能未测量。",
+                "改动范围静态推断（AST + CFG 交叉校验）：时间复杂度 {}，空间复杂度 {}；置信度 {}。运行性能未测量。",
                 aggregate.time_complexity, aggregate.space_complexity, aggregate.confidence
             )
         },
     );
     for method in &performance.methods {
         out.items.push(format!(
-            "{}#{} · {} · 时间 {} / 空间 {}（推断，{}）",
+            "{}#{} · {} · 时间 {} / 空间 {}（推断，{}）· CFG {} 节点/{} 决策/圈复杂度 {}",
             method.file,
             method.name,
             method.change,
             method.time.class,
             method.space.class,
-            method.time.confidence
+            method.time.confidence,
+            method.metrics.cfg_nodes,
+            method.metrics.cfg_decisions,
+            method.metrics.cfg_cyclomatic
         ));
     }
     if !performance.methods.is_empty() {
@@ -641,6 +647,21 @@ fn performance_answer(performance: &PerformanceProfile) -> DossierAnswer {
             aggregate.time_complexity, aggregate.space_complexity
         ),
     ));
+    if aggregate.cfg_nodes > 0 {
+        out.evidence.push(evidence(
+            "cfg",
+            "",
+            0,
+            format!(
+                "CFG aggregate: nodes={}, edges={}, decisions={}, loops={}, cyclomatic={}",
+                aggregate.cfg_nodes,
+                aggregate.cfg_edges,
+                aggregate.cfg_decisions,
+                aggregate.cfg_loops,
+                aggregate.cfg_cyclomatic
+            ),
+        ));
+    }
     out
 }
 

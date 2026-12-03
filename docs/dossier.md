@@ -35,15 +35,16 @@ commit 报告会写 commit review 缓存；live/turn 直接读当前/冻结报�
 
 ## 复杂度怎么来的
 
-`performance.methods[]` 对每个 Java 改动方法做 tree-sitter AST 结构扫描；解析失败才退回行级扫描，并在 `evidence` 里标注：
+`performance.methods[]` 对每个 Java 改动方法做 tree-sitter AST 结构扫描，并用同一棵 AST 生成方法级 CFG 做交叉校验；解析失败才退回行级扫描，并在 `evidence` 里标注：
 
 - 循环数量、最大嵌套深度、对数型步进（`i *= 2` 等）；
 - 分配点、循环内分配、集合写入；
 - 递归自调用、DB 调用、IO 调用、锁；
+- CFG 节点/边、决策节点、循环回边、圈复杂度；CFG 循环数与 AST 不一致时自动降低置信度；
 - 以 `O(1)`、`O(log n)`、`O(n)`、`O(n log n)`、`O(n²)`、`O(n³)`、`O(2^n)` 标注，并带 `status=inferred`、`confidence`、`basis`；
 - 非 Java 文件明确返回 `unknown`，不按行数猜复杂度。
 
-这只是结构推断，不展开调用方、不计算输入规模、不做常量优化；`confidence=low` 时不能当 SLA。没有改动方法时返回 `unknown`。
+这只是结构推断，不展开调用方、不计算输入规模、不做常量优化；`confidence=low` 时不能当 SLA。`evidence` 中 `kind=cfg` 的记录可用于回查 CFG 交叉校验，`kind=source` 记录可回查具体源码行。没有改动方法时返回 `unknown`。
 
 ## 资源和运行性能
 
