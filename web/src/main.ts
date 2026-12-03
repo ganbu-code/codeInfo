@@ -2006,7 +2006,6 @@ async function refreshOverview(preferChain = false) {
   renderRepoHead(data);
   renderMetrics(data);
   renderLanguages(data.languages || {});
-  renderConfigs(data.configs || [], data.dirs || []);
   renderModules();
   renderGit(data);
   renderMapHeader(data);
@@ -2108,32 +2107,6 @@ function renderLanguages(languages: Record<string, number>) {
     bars.append(wrap);
   }
   box.append(bars);
-}
-
-function renderConfigs(configs: string[], dirs: string[]) {
-  const configCount = $("#config-count");
-  if (configCount) configCount.textContent = configs.length ? `${configs.length} 项` : "";
-  const dirCount = $("#dir-count");
-  if (dirCount) dirCount.textContent = dirs.length ? `${dirs.length} 个` : "";
-  const configBox = $("#configs");
-  configBox.replaceChildren();
-  if (!configs.length) {
-    configBox.append(el("div", "muted", "未发现常见构建配置"));
-  } else {
-    const chips = el("div", "chips");
-    for (const config of configs) chips.append(el("span", "chip", config));
-    configBox.append(chips);
-  }
-
-  const dirBox = $("#dirs");
-  dirBox.replaceChildren();
-  if (!dirs.length) {
-    dirBox.append(el("div", "muted", "未发现子目录"));
-    return;
-  }
-  const list = el("ul", "dir-list");
-  for (const dir of dirs) list.append(el("li", "", dir));
-  dirBox.append(list);
 }
 
 /* ---------- chains ---------- */
@@ -5632,7 +5605,6 @@ const VIEW_PARENT: Record<string, string> = {
   database: "structure",
   jvm: "structure",
   config: "structure",
-  metrics: "structure",
   structure: "structure",
   repos: "repos",
   "dsh-setup": "dsh-setup",
@@ -5760,7 +5732,7 @@ function showView(id: string) {
   if (parent === "features") setFeatureTab(id === "chains" ? "chains" : "catalog");
   if (parent === "review") setReviewTab(id === "impact" ? "impact" : "changes");
   if (parent === "structure") {
-    const tab = id === "database" || id === "jvm" || id === "config" || id === "metrics" ? id : "runtime";
+    const tab = id === "database" || id === "jvm" || id === "config" ? id : "runtime";
     setStructureTab(tab);
   }
 
@@ -14209,25 +14181,6 @@ function renderGit(data: any) {
     box.append(table);
   }
 
-  const activity = $("#activity");
-  activity.replaceChildren();
-  const months = (Object.entries(git.history_months || {}) as [string, number][]).slice(-12);
-  if (!months.length) {
-    activity.append(el("div", "muted", "暂无提交活动"));
-  } else {
-    const max = Math.max(1, ...months.map((entry) => entry[1]));
-    const timeline = el("div", "timeline");
-    for (const [month, count] of months) {
-      const column = el("div", "month-col");
-      const bar = el("div", "month-bar");
-      bar.style.height = `${Math.max(3, (count / max) * 90)}px`;
-      bar.title = `${month}: ${count} 次提交`;
-      column.append(bar, el("div", "month-label", month.slice(2)));
-      timeline.append(column);
-    }
-    activity.append(timeline);
-  }
-
   $("#git-note").textContent = git.total_commits
     ? `统计 ${fmt(git.total_commits)} 次提交 · Git log 最多读取 1,000 条 · 仅基于本地可见历史，未联系远端服务。`
     : (git.error || "非 Git 仓库，贡献分析不可用。");
@@ -14296,21 +14249,24 @@ function commitSummaryText(summary: DossierSummary | null): string {
   return `${summary.time_complexity} · ${summary.changed_methods} 方法`;
 }
 
-function appendCommitSummaryBadges(
-  parent: HTMLElement,
-  sha: string,
-  includeRisk = true,
-  includePending = true,
-) {
+function appendCommitRiskBadges(parent: HTMLElement, sha: string, includePending = true) {
+  // 固定槽位让不同长度的“高/中/低风险”在每一行都从同一位置开始。
+  const slot = el("span", "commit-risk-slot");
   const summary = commitSummary(sha);
-  if (!summary) return;
-  if (!summary.cached) {
-    if (includePending) parent.append(badge("待分析", "amber"));
+  if (!summary) {
+    parent.append(slot);
     return;
   }
-  parent.append(badge(summary.time_complexity, reviewComplexityTone(summary.time_complexity)));
-  if (includeRisk && summary.high_risks) parent.append(badge(`高风险 ${summary.high_risks}`, "red"));
-  else if (includeRisk && summary.medium_risks) parent.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
+  if (!summary.cached) {
+    if (includePending) slot.append(badge("待分析", "amber"));
+  } else if (summary.high_risks) {
+    slot.append(badge(`高风险 ${summary.high_risks}`, "red"));
+  } else if (summary.medium_risks) {
+    slot.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
+  } else {
+    slot.append(badge("低风险", "green"));
+  }
+  parent.append(slot);
 }
 
 function gitBranchNames(): string[] {
@@ -14477,7 +14433,7 @@ function renderGitMap() {
   }
   const commits = map.commits.slice(0, 70);
   const layout = gitLaneLayout(commits);
-  const rowHeight = 44;
+  const rowHeight = 42;
   const laneWidth = 22;
   const graphWidth = Math.max(46, layout.width * laneWidth + 24);
   const graphHeight = commits.length * rowHeight;
@@ -14555,16 +14511,19 @@ function renderGitMap() {
     row.title = `${commit.subject}\n${commit.author} · ${fmtTime(commit.time)}`;
     const main = el("span", "git-row-main");
     main.append(el("code", "git-hash", commit.short), el("span", "git-subject", commit.subject));
-    const meta = el("span", "git-row-meta");
     if (commit.refs.length) {
+      const refs = el("span", "git-row-refs");
       for (const ref of commit.refs.slice(0, 4)) {
-        meta.append(el("span", `git-ref ${ref === "HEAD" || ref.endsWith("/" + map.branch) ? "is-current" : ""}`, gitRefLabel(ref)));
+        refs.append(el("span", `git-ref ${ref === "HEAD" || ref.endsWith("/" + map.branch) ? "is-current" : ""}`, gitRefLabel(ref)));
       }
+      main.append(refs);
     }
-    appendCommitSummaryBadges(meta, commit.hash);
-    meta.append(el("span", "git-author", commit.author), el("span", "git-time", fmtTime(commit.time)));
-    if (commit.additions || commit.deletions) meta.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
-    row.append(main, meta);
+    const middle = el("span", "git-row-middle");
+    middle.append(el("span", "git-author", commit.author), el("span", "git-time", fmtTime(commit.time)));
+    const side = el("span", "git-row-side");
+    appendCommitRiskBadges(side, commit.hash);
+    if (commit.additions || commit.deletions) side.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
+    row.append(main, middle, side);
     row.onclick = () => {
       state.commitDetail = state.commitDetail === commit.hash ? null : commit.hash;
       renderGitMap();
@@ -14680,14 +14639,14 @@ function renderTodayCommits() {
     const details = el("details", "today-commit");
     details.open = map.today.length <= 3;
     const summary = el("summary", "today-commit-summary");
-    const time = el("span", "today-commit-time", fmtTime(commit.time));
     const main = el("span", "today-commit-main");
-    main.append(el("b", "", commit.subject), el("small", "", `${commit.author} · ${commit.short}`));
+    main.append(el("b", "", commit.subject), el("small", "", commit.short));
+    const middle = el("span", "today-commit-middle");
+    middle.append(el("span", "today-commit-author", commit.author), el("span", "today-commit-time", fmtTime(commit.time)));
     const stats = el("span", "today-commit-stats");
-    if (commit.refs.length) stats.append(badge(gitRefLabel(commit.refs[0]), "blue"));
-    appendCommitSummaryBadges(stats, commit.hash, false, false);
+    appendCommitRiskBadges(stats, commit.hash);
     stats.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
-    summary.append(time, main, stats);
+    summary.append(main, middle, stats);
     details.append(summary);
     const actions = el("div", "today-commit-actions");
     const open = el("button", "btn btn-compact", "查看 AST/CFG 与图文报告");
@@ -14796,7 +14755,7 @@ function renderMapModules() {
   }
   const max = Math.max(1, ...pool.map((module) => module.entries));
   const list = el("div", "map-module-list");
-  for (const module of [...pool].sort((a, b) => b.entries - a.entries).slice(0, 9)) {
+  for (const module of [...pool].sort((a, b) => b.entries - a.entries)) {
     const row = el("button", "map-module-row");
     row.type = "button";
     const label = el("span", "map-module-label");
@@ -14814,7 +14773,6 @@ function renderMapModules() {
     list.append(row);
   }
   box.append(list);
-  if (pool.length > 9) box.append(el("div", "map-more", `还有 ${pool.length - 9} 个功能`));
 }
 
 function renderMapRuntime() {
@@ -15033,7 +14991,6 @@ async function refreshMapLive() {
   renderRepoHead(data);
   renderMetrics(data);
   renderLanguages(data.languages || {});
-  renderConfigs(data.configs || [], data.dirs || []);
   renderModules();
   renderGit(data);
   renderMapHeader(data);

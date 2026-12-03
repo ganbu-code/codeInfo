@@ -335,7 +335,6 @@
           <div class="page-head map-head">
             <div>
               <h1 id="map-title" class="page-title">项目地图</h1>
-              <p id="map-summary" class="page-subtitle">仓库结构、最近提交和工程概况。</p>
             </div>
             <div class="page-head-actions">
               <span id="map-branch" class="branch-pill">分支 —</span>
@@ -395,29 +394,20 @@
                   <summary><span>语言构成</span><small id="language-count"></small></summary>
                   <div id="languages"></div>
                 </details>
-                <details class="map-composition-block">
-                  <summary><span>构建与配置</span><small id="config-count"></small></summary>
-                  <div id="configs"></div>
-                </details>
-                <details class="map-composition-block">
-                  <summary><span>目录结构</span><small id="dir-count"></small></summary>
-                  <div id="dirs"></div>
-                </details>
               </div>
             </section>
             <section class="panel map-runtime-panel">
               <div class="map-panel-head"><div><h2>中间件与配置</h2></div></div>
               <div id="map-runtime" class="map-runtime"><div class="loading">正在读取运行时装配…</div></div>
             </section>
+            <section class="panel map-contributors-panel">
+              <div class="map-panel-head"><div><h2>贡献者与提交活动</h2></div><span class="muted">最近最多 1,000 次提交</span></div>
+              <div class="map-contributors-grid">
+                <div id="contributors"></div>
+                <div id="git-note" class="git-note"></div>
+              </div>
+            </section>
           </div>
-
-          <section class="panel map-contributors-panel">
-            <div class="map-panel-head"><div><h2>贡献者与提交活动</h2></div><span class="muted">最近最多 1,000 次提交</span></div>
-            <div class="map-contributors-grid">
-              <div id="contributors"></div>
-              <div><div id="activity"></div><div id="git-note" class="git-note"></div></div>
-            </div>
-          </section>
         </div>
 
         <div id="features" class="app-view">
@@ -457,22 +447,10 @@
             <button class="view-tab" type="button" data-structure-tab="database">数据资源</button>
             <button class="view-tab" type="button" data-structure-tab="jvm">JVM 模型</button>
             <button class="view-tab" type="button" data-structure-tab="config">配置管理</button>
-            <button class="view-tab" type="button" data-structure-tab="metrics">分析器指标</button>
           </div>
           <div id="structure-pane-runtime" class="subview structure-pane active"></div>
           <div id="structure-pane-database" class="subview structure-pane"></div>
           <div id="structure-pane-jvm" class="subview structure-pane"></div>
-          <div id="structure-pane-metrics" class="subview structure-pane">
-            <section class="panel analyzer-panel">
-              <div class="panel-head">
-                <div><h2 class="panel-title">分析器指标</h2><div class="panel-hint">扫描耗时、索引规模、JVM 模型与缓存统计；均为当前进程内的真实计数，不是估算的运行时性能。</div></div>
-                <button id="analyzer-refresh" class="btn btn-compact" type="button">刷新</button>
-              </div>
-              <div id="analyzer-metrics-body" class="analyzer-metrics-body">
-                <div class="loading">正在读取分析器指标…</div>
-              </div>
-            </section>
-          </div>
           <div id="structure-pane-config" class="subview structure-pane">
             <section class="panel">
               <div class="panel-head">

@@ -4996,3 +4996,463 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
   border-radius: 7px;
   background: #fff;
 }
+
+
+/* ---------- 组件调整：项目地图 / 功能链路等高布局 ---------- */
+#overview-details .map-top-grid {
+  grid-template-columns: minmax(0, 1.65fr) minmax(360px, .85fr);
+  align-items: stretch;
+}
+#overview-details .map-git-panel,
+#overview-details .map-today-panel {
+  display: flex;
+  flex-direction: column;
+  height: clamp(440px, 52vh, 620px);
+  min-height: 0;
+}
+#overview-details .map-git-panel > .map-panel-head,
+#overview-details .map-today-panel > .map-panel-head { flex: none; }
+#overview-details .map-git-panel .git-map {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+#overview-details .git-map .git-status-row { flex: none; }
+#overview-details .git-map .git-graph {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+#overview-details .map-git-panel .commit-detail { flex: none; max-height: 260px; overflow: auto; }
+#overview-details .map-today-panel #today-commits {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+/* 三列：左功能模块跨两行；中列工程构成 + 贡献者；右列中间件与工程构成同高。 */
+#overview-details .map-profile-grid {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: 261px 210px;
+  gap: 12px;
+  align-items: stretch;
+}
+#overview-details .map-profile-grid > .panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  margin-top: 0;
+}
+#overview-details .map-modules-panel { grid-column: 1; grid-row: 1 / span 2; }
+#overview-details .map-composition-panel { grid-column: 2; grid-row: 1; }
+#overview-details .map-runtime-panel { grid-column: 3; grid-row: 1; }
+#overview-details .map-contributors-panel { grid-column: 2 / span 2; grid-row: 2; margin-top: 0; }
+#overview-details .map-modules,
+#overview-details .map-runtime,
+#overview-details .map-composition {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  padding-right: 2px;
+}
+#overview-details .map-contributors-grid {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  padding-right: 2px;
+}
+#overview-details .map-contributors-grid #git-note { margin-top: 7px; }
+
+/* 提交与今日提交：左主题 / 中作者+时间 / 右复杂度+风险。 */
+#overview-details .git-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px minmax(155px, auto);
+  column-gap: 10px;
+  align-items: center;
+  height: 48px;
+  padding-right: 8px;
+}
+#overview-details .git-row-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+#overview-details .git-row-main .git-subject { flex: 1 1 auto; min-width: 0; }
+#overview-details .git-row-refs { display: flex; flex: none; gap: 3px; overflow: hidden; }
+#overview-details .git-row-middle {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  color: var(--faint);
+  font-size: 8.5px;
+  line-height: 1.35;
+  text-align: left;
+}
+#overview-details .git-row-middle .git-author,
+#overview-details .git-row-middle .git-time {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#overview-details .git-row-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  min-width: 0;
+}
+#overview-details .today-commit-summary {
+  grid-template-columns: minmax(0, 1fr) 140px minmax(155px, auto);
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+#overview-details .today-commit-main { min-width: 0; }
+#overview-details .today-commit-refs { display: flex; gap: 3px; margin-top: 1px; overflow: hidden; }
+#overview-details .today-commit-middle {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  color: var(--faint);
+  font-size: 8.5px;
+  line-height: 1.35;
+}
+#overview-details .today-commit-middle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#overview-details .today-commit-stats {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+}
+#overview-details .today-commit-actions { margin: 0 10px 7px; }
+#overview-details .today-files { padding: 0 10px 8px; }
+
+/* 功能地图：左右同高，列表和详情都在组件内滚动。 */
+body[data-parent="features"] .catalog-layout {
+  height: clamp(620px, calc(100vh - 150px), 920px);
+  align-items: stretch;
+}
+body[data-parent="features"] .catalog-side {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+body[data-parent="features"] .catalog-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+body[data-parent="features"] .catalog-detail {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+}
+
+@media (max-width: 1180px) {
+  #overview-details .map-profile-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+  }
+  #overview-details .map-modules-panel { grid-column: 1 / -1; grid-row: 1; }
+  #overview-details .map-composition-panel { grid-column: 1; grid-row: 2; }
+  #overview-details .map-runtime-panel { grid-column: 2; grid-row: 2; }
+  #overview-details .map-contributors-panel { grid-column: 1 / -1; grid-row: 3; }
+}
+@media (max-width: 760px) {
+  #overview-details .map-top-grid,
+  #overview-details .map-profile-grid { grid-template-columns: 1fr; }
+  #overview-details .map-git-panel,
+  #overview-details .map-today-panel { height: 480px; }
+  #overview-details .map-modules-panel,
+  #overview-details .map-composition-panel,
+  #overview-details .map-runtime-panel,
+  #overview-details .map-contributors-panel { grid-column: 1; grid-row: auto; }
+  #overview-details .git-row,
+  #overview-details .today-commit-summary { grid-template-columns: minmax(0, 1fr) 120px minmax(130px, auto); }
+  body[data-parent="features"] .catalog-layout { height: auto; }
+  body[data-parent="features"] .catalog-side { height: 420px; }
+  body[data-parent="features"] .catalog-detail { height: 560px; }
+}
+
+/* ---------- 组件调整第二轮：紧凑提交行与留白 ---------- */
+#overview-details .map-top-grid { gap: 14px; }
+#overview-details .map-profile-grid { margin-top: 24px; }
+#overview-details .map-git-panel,
+#overview-details .map-today-panel,
+#overview-details .map-profile-grid > .panel {
+  border-color: #e0e9e3;
+  border-radius: 12px;
+  box-shadow: 0 5px 18px rgba(23, 45, 35, .045);
+}
+#overview-details .map-git-panel > .map-panel-head,
+#overview-details .map-today-panel > .map-panel-head,
+#overview-details .map-profile-grid .map-panel-head {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #edf2ee;
+}
+#overview-details .map-panel-head h2 { font-size: 15px; letter-spacing: -.015em; }
+
+#overview-details .git-row {
+  grid-template-columns: minmax(0, 1fr) 118px minmax(90px, auto);
+  column-gap: 9px;
+  height: 42px;
+  padding-right: 9px;
+}
+#overview-details .git-row-middle { font-size: 8px; gap: 0; }
+#overview-details .git-row-middle .git-author { color: #5d7065; font-weight: 650; }
+#overview-details .git-row-side { gap: 3px; }
+#overview-details .git-row-side .badge,
+#overview-details .today-commit-stats .badge { padding: 2px 5px; font-size: 8px; line-height: 1.35; }
+#overview-details .git-subject { font-size: 11px; }
+#overview-details .git-row-refs { gap: 2px; }
+
+#overview-details .today-commits { gap: 6px; }
+#overview-details .today-commit {
+  border-color: #e5ece8;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(23, 45, 35, .025);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+#overview-details .today-commit:hover { border-color: #cfe3d9; box-shadow: 0 3px 10px rgba(23, 45, 35, .05); }
+#overview-details .today-commit[open] { border-color: #b9ded2; }
+#overview-details .today-commit[open] > .today-commit-summary { background: #f7fcfa; border-radius: 7px 7px 0 0; }
+#overview-details .today-commit-summary {
+  grid-template-columns: minmax(0, 1fr) 118px minmax(90px, auto);
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+}
+#overview-details .today-commit-main { gap: 0; }
+#overview-details .today-commit-main b { font-size: 10.5px; line-height: 1.35; }
+#overview-details .today-commit-main small { font-size: 7.5px; line-height: 1.3; }
+#overview-details .today-commit-middle { font-size: 8px; gap: 0; }
+#overview-details .today-commit-middle .today-commit-author { color: #5d7065; font-weight: 650; }
+#overview-details .today-commit-stats { gap: 3px; }
+#overview-details .today-commit-actions { margin: 0 9px 7px; }
+#overview-details .today-files { padding: 0 9px 8px; }
+
+#overview-details .map-composition { grid-template-columns: 1fr; }
+#overview-details .map-modules { overflow-y: auto; scrollbar-gutter: stable; }
+#overview-details .map-module-list { gap: 2px; }
+#overview-details .map-module-row {
+  padding: 6px 7px;
+  border: 1px solid transparent;
+  border-bottom-color: #f0f4f1;
+  border-radius: 6px;
+  transition: background .15s ease, border-color .15s ease;
+}
+#overview-details .map-module-row:hover { background: #f6fbf8; border-color: #dcece5; }
+#overview-details .map-module-label b { font-size: 10.5px; }
+#overview-details .map-module-row .map-module-track { width: 100%; }
+
+/* ---------- 顶部指标：放大、错位、分色 ---------- */
+#overview-details .map-metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px;
+  margin: 4px 0 20px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+#overview-details .map-metrics .metric {
+  position: relative;
+  min-height: 120px;
+  padding: 17px 16px 14px;
+  overflow: hidden;
+  border: 1px solid var(--metric-border, #dfe9e3);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--metric-tint, #f6faf8) 0%, #fff 78%);
+  box-shadow: 0 4px 14px rgba(23, 45, 35, .045);
+}
+#overview-details .map-metrics .metric::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: var(--metric-accent, #0f766e);
+}
+#overview-details .map-metrics .metric:nth-child(1) {
+  --metric-accent: #0f766e;
+  --metric-tint: #f1faf7;
+  --metric-border: #c9e6dc;
+  margin-top: 8px;
+}
+#overview-details .map-metrics .metric:nth-child(2) {
+  --metric-accent: #1d4ed8;
+  --metric-tint: #f2f7fe;
+  --metric-border: #d3e0f5;
+  margin-top: 0;
+}
+#overview-details .map-metrics .metric:nth-child(3) {
+  --metric-accent: #b45309;
+  --metric-tint: #fff8ed;
+  --metric-border: #efddc0;
+  margin-top: 16px;
+}
+#overview-details .map-metrics .metric:nth-child(4) {
+  --metric-accent: #7e22ce;
+  --metric-tint: #faf6ff;
+  --metric-border: #e4d5f4;
+  margin-top: 4px;
+}
+#overview-details .map-metrics .metric:nth-child(5) {
+  --metric-accent: #3f7d20;
+  --metric-tint: #f5fbf1;
+  --metric-border: #d7e8c9;
+  margin-top: 12px;
+}
+#overview-details .map-metrics .metric-label {
+  color: var(--metric-accent);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .09em;
+}
+#overview-details .map-metrics .metric-value {
+  margin: 8px 0 5px;
+  color: var(--metric-accent);
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -.04em;
+  font-variant-numeric: tabular-nums;
+}
+#overview-details .map-metrics .metric-sub {
+  color: #6d7d74;
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+#overview-details .map-metrics .metric:nth-child(2) .metric-sub {
+  color: #1d4ed8;
+  font-weight: 700;
+}
+
+/* ---------- 风险等级列对齐 ---------- */
+#overview-details .git-row-side,
+#overview-details .today-commit-stats {
+  display: grid;
+  grid-template-columns: 82px minmax(52px, auto);
+  align-items: center;
+  justify-content: end;
+  gap: 7px;
+}
+#overview-details .commit-risk-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+#overview-details .commit-risk-slot .badge {
+  width: 100%;
+  justify-content: center;
+  white-space: nowrap;
+}
+#overview-details .git-row-side .git-changes,
+#overview-details .today-commit-stats .git-changes {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  #overview-details .map-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #overview-details .map-metrics .metric { margin-top: 0; }
+}
+@media (max-width: 760px) {
+  #overview-details .map-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #overview-details .map-metrics .metric-value { font-size: 27px; }
+}
+
+/* ---------- 顶部指标：沿用链路详情的连体统计带 ---------- */
+#overview-details .map-metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0;
+  margin: 0 0 18px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+#overview-details .map-metrics .metric:nth-child(n) {
+  display: flex;
+  flex-direction: column;
+  min-height: 98px;
+  margin-top: 0;
+  padding: 13px 15px 12px;
+  overflow: visible;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#overview-details .map-metrics .metric:nth-child(5) { border-right: 0; }
+#overview-details .map-metrics .metric::before { display: none; }
+#overview-details .map-metrics .metric-label {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+#overview-details .map-metrics .metric-value {
+  margin: 7px 0 4px;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+#overview-details .map-metrics .metric-sub {
+  margin-top: auto;
+  padding-top: 3px;
+  color: var(--faint);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+#overview-details .map-metrics .metric:nth-child(4) .metric-value { color: var(--amber); }
+#overview-details .map-metrics .metric:nth-child(2) .metric-sub {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+@media (max-width: 1180px) {
+  #overview-details .map-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #overview-details .map-metrics .metric:nth-child(n) { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  #overview-details .map-metrics .metric:nth-child(3n) { border-right: 0; }
+  #overview-details .map-metrics .metric:nth-child(n+4) { border-bottom: 0; }
+}
+@media (max-width: 760px) {
+  #overview-details .map-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #overview-details .map-metrics .metric:nth-child(n) { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  #overview-details .map-metrics .metric:nth-child(2n) { border-right: 0; }
+  #overview-details .map-metrics .metric:nth-child(n+4) { border-bottom: 1px solid var(--line); }
+  #overview-details .map-metrics .metric:nth-child(n+5) { border-bottom: 0; }
+  #overview-details .map-metrics .metric-value { font-size: 27px; }
+}
