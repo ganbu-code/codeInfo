@@ -225,7 +225,7 @@ fn parse_python(file: &str, source: &str) -> Option<PythonProject> {
     let mut constants = BTreeMap::new();
     let mut prefixes = BTreeMap::new();
     collect_constants(tree.root_node(), source, &mut constants);
-    collect_prefixes(tree.root_node(), source, &mut constants, &mut prefixes);
+    collect_prefixes(tree.root_node(), source, &constants, &mut prefixes);
     collect_routes(
         tree.root_node(),
         source,
@@ -546,10 +546,10 @@ fn keyword_string(args: &str, key: &str, constants: &BTreeMap<String, String>) -
         if let Some(value) = resolve_value(value.trim(), constants) {
             return Some(value);
         }
-        if key == "methods" {
-            if let Some(value) = first_string(value, constants) {
-                return Some(value);
-            }
+        if key == "methods"
+            && let Some(value) = first_string(value, constants)
+        {
+            return Some(value);
         }
     }
     // methods=["POST"] 不是 keyword=字符串，单独抽。
@@ -557,10 +557,10 @@ fn keyword_string(args: &str, key: &str, constants: &BTreeMap<String, String>) -
         let marker = "methods";
         if let Some(index) = args.find(marker) {
             let rest = &args[index + marker.len()..];
-            if let Some(open) = rest.find('[') {
-                if let Some(close) = rest[open..].find(']') {
-                    return first_string(&rest[open + 1..open + close], constants);
-                }
+            if let Some(open) = rest.find('[')
+                && let Some(close) = rest[open..].find(']')
+            {
+                return first_string(&rest[open + 1..open + close], constants);
             }
         }
     }

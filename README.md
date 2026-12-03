@@ -118,7 +118,7 @@ GET /api/v1/account-context
 - 支持 `@Bean` 返回类型和 Spring 构造器/字段初始化证据；
 - 接口实现按 `new` 实例化（含构造器/字段初始化）、`@Bean`/Spring Bean、仅类型关系分级；多候选保留歧义，不强行收敛；
 - 包树/平铺浏览类、继承关系、字段、方法描述符、行号和字节码调用；
-- JVM 模型按仓库 class 快照缓存，class 未变化时不重复解析；
+- JVM 模型按仓库 class 快照缓存：`notify` 监听 class 输出目录，命中时不再遍历 class 树；缓存默认最多 3 个仓库 / 512 MB，按 LRU 淘汰；
 - 从 class 反推源码位置；
 - 基于字节码和调用链做单次、线性的栈/堆/元空间静态推演。
 
@@ -135,6 +135,8 @@ codeinfo mcp
 ```
 
 配置方式、工具列表和安全边界见 [docs/mcp.md](docs/mcp.md)。
+
+HTTP 默认只接受 loopback Host 和同源 Origin，拒绝跨站请求；如果通过 `CODEINFO_HOST=0.0.0.0` 暴露到非本机，启动时会要求设置 `CODEINFO_AUTH_TOKEN`。前端审阅首屏会展示 `GET /api/repositories/{id}/capabilities` 返回的覆盖矩阵，入口会显示免登录/事务/字节码过期等策略证据。
 
 ## 怎么实现
 
@@ -176,6 +178,9 @@ Axum API ── ChainEngine ── SQLite
 | `CODEINFO_DISCOVER_ROOTS` | 自动探测 | 额外发现根目录，多个用 `:` 或 `;` 分隔 |
 | `CODEINFO_DEBOUNCE_MS` | `600` | 文件事件合并窗口（毫秒） |
 | `CODEINFO_MAX_FILE_BYTES` | `2000000` | 超过该大小的文件不索引 |
+| `CODEINFO_AUTH_TOKEN` | 无 | 绑定非 loopback 时必填；请求带 `Authorization: Bearer <token>` 或 `X-CodeInfo-Token` |
+| `CODEINFO_JVM_CACHE_ENTRIES` | `3` | 进程内 JVM 快照最多保留仓库数 |
+| `CODEINFO_JVM_CACHE_MB` | `512` | 进程内 JVM 快照字节预算 |
 
 `data/` 只保留一个活动索引 `codeinfo.sqlite3`；`-wal` / `-shm` 是 SQLite 运行副产物，随库保留。`data/` 整体已 gitignore，只提交 `.gitkeep` 占位。
 

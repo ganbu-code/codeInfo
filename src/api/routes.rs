@@ -2261,10 +2261,10 @@ fn resolve_dsh_repo(
         db::all_repos(&conn).map_err(ApiError::internal)?
     };
     let cwd = cwd.map(str::trim).filter(|value| !value.is_empty());
-    if let Some(cwd) = cwd {
-        if let Some(repo) = repo_containing(&repos, cwd) {
-            return Ok(repo);
-        }
+    if let Some(cwd) = cwd
+        && let Some(repo) = repo_containing(&repos, cwd)
+    {
+        return Ok(repo);
     }
     let path = path.trim();
     if !path.is_empty() {
@@ -2272,12 +2272,12 @@ fn resolve_dsh_repo(
             return Ok(repo);
         }
         // DSH 工具参数里的路径可能是相对 cwd 的；先拼回绝对路径再归属。
-        if let Some(cwd) = cwd {
-            if !Path::new(path).is_absolute() {
-                let joined = Path::new(cwd).join(path);
-                if let Some(repo) = repo_containing(&repos, &joined.to_string_lossy()) {
-                    return Ok(repo);
-                }
+        if let Some(cwd) = cwd
+            && !Path::new(path).is_absolute()
+        {
+            let joined = Path::new(cwd).join(path);
+            if let Some(repo) = repo_containing(&repos, &joined.to_string_lossy()) {
+                return Ok(repo);
             }
         }
     }
@@ -2292,10 +2292,10 @@ fn resolve_dsh_repo(
             .optional()
             .map_err(ApiError::internal)?
         };
-        if let Some(id) = bound {
-            if let Some(repo) = repos.iter().find(|repo| repo.id == id) {
-                return Ok(repo.clone());
-            }
+        if let Some(id) = bound
+            && let Some(repo) = repos.iter().find(|repo| repo.id == id)
+        {
+            return Ok(repo.clone());
         }
     }
     Err(ApiError::not_found(format!(

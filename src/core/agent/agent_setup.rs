@@ -214,7 +214,7 @@ fn append_hook(
         entry
             .get("hooks")
             .and_then(Value::as_array)
-            .map(|handlers| handlers.iter().any(|handler| hook_matches(handler)))
+            .map(|handlers| handlers.iter().any(hook_matches))
             .unwrap_or(false)
     }) {
         return Ok(());
@@ -298,19 +298,19 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 }
 
 fn claude_settings_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("settings.json");
-        }
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("settings.json");
     }
     home_dir().join(".claude").join("settings.json")
 }
 
 fn codex_hooks_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CODEX_HOME") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("hooks.json");
-        }
+    if let Some(dir) = std::env::var_os("CODEX_HOME")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("hooks.json");
     }
     home_dir().join(".codex").join("hooks.json")
 }

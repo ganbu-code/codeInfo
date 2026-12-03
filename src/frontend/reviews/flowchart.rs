@@ -190,12 +190,13 @@ fn flatten_boundaries(cfg: &mut CfgGraph, class_fqn: &str, method: &str) {
                 .cloned()
                 .collect();
             if successors.is_empty() {
-                if let Some(root_throw) = &root_throw {
-                    if edge.kind == "exception" && edge.to != *root_throw {
-                        let mut next = edge.clone();
-                        next.to = root_throw.clone();
-                        edges.push(next);
-                    }
+                if let Some(root_throw) = &root_throw
+                    && edge.kind == "exception"
+                    && edge.to != *root_throw
+                {
+                    let mut next = edge.clone();
+                    next.to = root_throw.clone();
+                    edges.push(next);
                 }
             } else {
                 for next in successors {
@@ -482,12 +483,13 @@ fn classify(
             .iter()
             .any(|call| middleware_kind(call).is_some()) =>
         {
-            let call = node
+            let Some((call, middleware)) = node
                 .calls
                 .iter()
-                .find(|call| middleware_kind(call).is_some())
-                .unwrap();
-            let middleware = middleware_kind(call).unwrap();
+                .find_map(|call| middleware_kind(call).map(|kind| (call, kind)))
+            else {
+                return process_facts(node, cfg, missing, artifacts);
+            };
             let value = call.arg_values.first().cloned().unwrap_or_default();
             let resolved = resolve_value(project, &node.owner, &value);
             match middleware {
@@ -551,35 +553,49 @@ fn classify(
                 ),
             }
         }
-        _ => {
-            let (business, mut certainty) = call_business(node);
-            if node.certainty == "unresolved" {
-                certainty = "unresolved".to_string();
-            } else if node.certainty == "inferred" {
-                certainty = "inferred".to_string();
-            }
-            if node.kind == "call" && certainty == "unresolved" {
-                missing.insert(format!(
-                    "{}:{} {UNRESOLVED_CALL} · {}",
-                    node_file(cfg, node),
-                    node.line,
-                    if node.detail.is_empty() {
-                        "实现目标未解析"
-                    } else {
-                        node.detail.as_str()
-                    }
-                ));
-            }
-            (
-                "process",
-                business.clone(),
-                business.clone(),
-                business,
-                certainty,
-                artifacts,
-            )
-        }
+        _ => process_facts(node, cfg, missing, artifacts),
     }
+}
+
+fn process_facts(
+    node: &CfgNode,
+    cfg: &CfgGraph,
+    missing: &mut BTreeSet<String>,
+    artifacts: BTreeMap<String, String>,
+) -> (
+    &'static str,
+    String,
+    String,
+    String,
+    String,
+    BTreeMap<String, String>,
+) {
+    let (business, mut certainty) = call_business(node);
+    if node.certainty == "unresolved" {
+        certainty = "unresolved".to_string();
+    } else if node.certainty == "inferred" {
+        certainty = "inferred".to_string();
+    }
+    if node.kind == "call" && certainty == "unresolved" {
+        missing.insert(format!(
+            "{}:{} {UNRESOLVED_CALL} · {}",
+            node_file(cfg, node),
+            node.line,
+            if node.detail.is_empty() {
+                "实现目标未解析"
+            } else {
+                node.detail.as_str()
+            }
+        ));
+    }
+    (
+        "process",
+        business.clone(),
+        business.clone(),
+        business,
+        certainty,
+        artifacts,
+    )
 }
 
 fn call_business(node: &CfgNode) -> (String, String) {
@@ -677,7 +693,7 @@ fn call_action(method: &str) -> Option<String> {
                     .next()
                     .is_some_and(char::is_uppercase))
         {
-            let object = method[prefix.len()..].trim_start_matches(|c: char| c == '_');
+            let object = method[prefix.len()..].trim_start_matches('_');
             if object.is_empty() {
                 return Some(verb.to_string());
             }

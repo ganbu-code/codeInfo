@@ -230,8 +230,8 @@ pub fn git_map_filtered(root: &Path, branches: &[String]) -> GitMap {
         .and_then(|value| value.split_once('/').map(|(remote, _)| remote.to_string()));
 
     let (mut ahead, mut behind) = (0usize, 0usize);
-    if let Some(upstream) = upstream.as_deref() {
-        if let Ok(counts) = git(
+    if let Some(upstream) = upstream.as_deref()
+        && let Ok(counts) = git(
             root,
             &[
                 "rev-list",
@@ -239,12 +239,12 @@ pub fn git_map_filtered(root: &Path, branches: &[String]) -> GitMap {
                 "--count",
                 &format!("HEAD...{upstream}"),
             ],
-        ) {
-            let parts: Vec<&str> = counts.split_whitespace().collect();
-            if parts.len() == 2 {
-                ahead = parts[0].parse().unwrap_or(0);
-                behind = parts[1].parse().unwrap_or(0);
-            }
+        )
+    {
+        let parts: Vec<&str> = counts.split_whitespace().collect();
+        if parts.len() == 2 {
+            ahead = parts[0].parse().unwrap_or(0);
+            behind = parts[1].parse().unwrap_or(0);
         }
     }
 

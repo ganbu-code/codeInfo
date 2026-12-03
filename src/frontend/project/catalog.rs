@@ -272,8 +272,8 @@ pub fn detail(project: &JavaProject, key: &str, alias: Option<&str>) -> Option<A
         let flowchart = flowchart_methods
             .iter()
             .filter_map(|method| project.method_cfg(&method.class_fqn, &method.method))
-            .max_by_key(|cfg| control_flow_score(cfg))
-            .filter(|cfg| has_control_flow(cfg))
+            .max_by_key(control_flow_score)
+            .filter(has_control_flow)
             .or_else(|| project.method_cfg(&entry.controller_fqn, &entry.method))
             .unwrap_or_default();
         let feature_flow =

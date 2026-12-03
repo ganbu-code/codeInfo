@@ -644,7 +644,7 @@ fn is_test_command(command: &str) -> bool {
         return words.iter().any(|word| *word == "test" || *word == "check");
     }
     if matches!(*program, "npm" | "pnpm" | "yarn") {
-        return words.iter().any(|word| *word == "test");
+        return words.contains(&"test");
     }
     lower.starts_with("pytest") || lower.starts_with("cargo test") || lower.starts_with("go test")
 }
@@ -652,8 +652,7 @@ fn is_test_command(command: &str) -> bool {
 fn apply_test_commands(tests: &mut [TurnTest], commands: &[TurnCommand]) {
     let Some(command) = commands
         .iter()
-        .filter(|command| is_test_command(&command.command))
-        .last()
+        .rfind(|command| is_test_command(&command.command))
     else {
         return;
     };

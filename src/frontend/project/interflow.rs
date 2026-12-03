@@ -207,15 +207,13 @@ impl<'a> Builder<'a> {
         exits.sort();
         exits.dedup();
 
-        if connect_returns {
-            if let Some(end) = end {
-                for exit in exits.clone() {
-                    if exit != end {
-                        self.edge(exit, end.clone(), String::new(), "next");
-                    }
+        if connect_returns && let Some(end) = end {
+            for exit in exits.clone() {
+                if exit != end {
+                    self.edge(exit, end.clone(), String::new(), "next");
                 }
-                exits = vec![end];
             }
+            exits = vec![end];
         }
         self.stack.pop();
         Some(Expansion { entry, exits })
@@ -278,6 +276,7 @@ impl<'a> Builder<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn expand_single_target(
         &mut self,
         node: &CfgNode,
@@ -402,6 +401,7 @@ impl<'a> Builder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn expand_many_targets(
         &mut self,
         node: &CfgNode,
@@ -802,6 +802,7 @@ impl<'a> Builder<'a> {
         id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn edge(&mut self, from: String, to: String, label: String, kind: &str) {
         if from == to {
             return;

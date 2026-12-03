@@ -191,10 +191,10 @@ impl<'a> Builder<'a> {
         calls: Vec<CfgCall>,
     ) -> String {
         let id = self.add(kind, label, detail, line);
-        if let Some(node) = self.nodes.last_mut() {
-            if node.id == id {
-                node.calls = calls;
-            }
+        if let Some(node) = self.nodes.last_mut()
+            && node.id == id
+        {
+            node.calls = calls;
         }
         id
     }
@@ -693,7 +693,6 @@ impl<'a> Builder<'a> {
             String::new(),
             node.end_position().row + 1,
         );
-        let mut normal_exits = normal_exits;
         if let Some(finally) = finally_node {
             let (finally_entry, finally_exits) = self.statement(finally);
             if let Some(finally_entry) = finally_entry {
@@ -788,16 +787,13 @@ fn truncate(value: &str, limit: usize) -> String {
 }
 
 fn collect_calls(node: Node, source: &str, out: &mut Vec<CfgCall>) {
-    if node.kind() == "method_invocation" {
-        if let Some(call) = parse_call(node, source) {
-            if !out.iter().any(|item| {
-                item.method == call.method
-                    && item.line == call.line
-                    && item.receiver == call.receiver
-            }) {
-                out.push(call);
-            }
-        }
+    if node.kind() == "method_invocation"
+        && let Some(call) = parse_call(node, source)
+        && !out.iter().any(|item| {
+            item.method == call.method && item.line == call.line && item.receiver == call.receiver
+        })
+    {
+        out.push(call);
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -865,7 +861,7 @@ mod tests {
             .unwrap();
         // Find the method body inside the parsed compilation unit.
         let mut body = None;
-        fn find<'a>(node: Node<'a>, source: &str, body: &mut Option<Node<'a>>) {
+        fn find<'a>(node: Node<'a>, _source: &str, body: &mut Option<Node<'a>>) {
             if node.kind() == "method_declaration" {
                 *body = node.child_by_field_name("body");
                 return;
@@ -873,7 +869,7 @@ mod tests {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
                 if body.is_none() {
-                    find(child, source, body);
+                    find(child, _source, body);
                 }
             }
         }

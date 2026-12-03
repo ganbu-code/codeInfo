@@ -111,10 +111,10 @@ fn event_type(raw: &str) -> Option<&'static str> {
 
 fn text(input: &Value, keys: &[&str]) -> String {
     for key in keys {
-        if let Some(value) = input.get(*key).and_then(Value::as_str) {
-            if !value.trim().is_empty() {
-                return value.trim().to_string();
-            }
+        if let Some(value) = input.get(*key).and_then(Value::as_str)
+            && !value.trim().is_empty()
+        {
+            return value.trim().to_string();
         }
     }
     String::new()
@@ -155,16 +155,16 @@ fn path_of(input: &Value) -> String {
         "notebook_path",
         "notebookPath",
     ] {
-        if let Some(value) = object.get(key).and_then(Value::as_str) {
-            if !value.trim().is_empty() {
-                return value.trim().to_string();
-            }
-        }
-    }
-    if let Some(paths) = object.get("paths").and_then(Value::as_array) {
-        if let Some(value) = paths.first().and_then(Value::as_str) {
+        if let Some(value) = object.get(key).and_then(Value::as_str)
+            && !value.trim().is_empty()
+        {
             return value.trim().to_string();
         }
+    }
+    if let Some(paths) = object.get("paths").and_then(Value::as_array)
+        && let Some(value) = paths.first().and_then(Value::as_str)
+    {
+        return value.trim().to_string();
     }
     if let Some(patch) = object.get("patch").and_then(Value::as_str) {
         for line in patch.lines() {
@@ -191,20 +191,20 @@ fn summary_of(tool: &str, input: &Value) -> String {
         _ => &["description", "command", "query", "url", "pattern"][..],
     };
     for key in keys {
-        if let Some(value) = object.get(*key).and_then(Value::as_str) {
-            if !value.trim().is_empty() {
-                return value.trim().chars().take(240).collect();
-            }
+        if let Some(value) = object.get(*key).and_then(Value::as_str)
+            && !value.trim().is_empty()
+        {
+            return value.trim().chars().take(240).collect();
         }
     }
     String::new()
 }
 
 fn state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CODEINFO_HOOK_STATE_DIR") {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Ok(dir) = std::env::var("CODEINFO_HOOK_STATE_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir);
     }
     std::env::var_os("HOME")
         .map(PathBuf::from)

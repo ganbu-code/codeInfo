@@ -83,9 +83,7 @@ fn handle_message(state: &AppState, raw: &str) -> Option<Value> {
         _ => Err((-32601, format!("不支持的方法: {method}"))),
     };
 
-    if request.get("id").is_none() {
-        return None;
-    }
+    request.get("id")?;
     Some(match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => rpc_error(id, code, &message),

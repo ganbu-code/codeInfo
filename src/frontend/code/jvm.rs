@@ -814,11 +814,8 @@ fn class_watch_roots(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
                 break;
             }
         }
-        match watched.or_else(|| path.parent().map(Path::to_path_buf)) {
-            Some(path) => {
-                roots.insert(path);
-            }
-            None => {}
+        if let Some(path) = watched.or_else(|| path.parent().map(Path::to_path_buf)) {
+            roots.insert(path);
         }
     }
     roots.into_iter().collect()

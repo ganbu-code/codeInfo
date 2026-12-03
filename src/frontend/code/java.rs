@@ -1330,6 +1330,7 @@ impl<'a> ChainBuilder<'a> {
         self.visit_method_with_confidence(class, method, depth, parent, None, Confidence::High);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn visit_method_with_confidence(
         &mut self,
         class: &JavaClass,
@@ -1411,6 +1412,7 @@ impl<'a> ChainBuilder<'a> {
         self.stack.remove(&id);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn visit_call(
         &mut self,
         current_class: &JavaClass,

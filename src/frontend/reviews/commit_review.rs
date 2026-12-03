@@ -111,7 +111,7 @@ pub fn report(root: &Path, requested_sha: &str) -> Result<ReviewReport> {
             &files,
             flow_changed,
         );
-        if hit.is_none() {
+        let Some(hit) = hit else {
             if let Some(module) = module_hit(&entry, &files) {
                 let mut related = entry;
                 related.relation = "module".to_string();
@@ -121,8 +121,7 @@ pub fn report(root: &Path, requested_sha: &str) -> Result<ReviewReport> {
                 related_entrypoints.push(related);
             }
             continue;
-        }
-        let hit = hit.unwrap();
+        };
         let mut reason = hit.reason.clone();
         if after_flow.is_none() {
             reason = format!("本次提交移除了这个入口；{}", hit.reason);
@@ -780,6 +779,7 @@ struct ImpactHit {
     changed: Option<ChangedRef>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn impact_hit(
     entry: &TurnEntrypoint,
     before: Option<&ReviewFlow>,
@@ -822,29 +822,29 @@ fn impact_hit(
     }
     // 只有流程图里真的有节点/分支变化时才保留为受影响入口。不能因为
     // “变更文件曾出现在调用链里”就列出接口，否则点进去会看不到任何流程修改。
-    if flow_changed {
-        if let Some(node) = after.or(before).and_then(|flow| {
+    if flow_changed
+        && let Some(node) = after.or(before).and_then(|flow| {
             flow.chart
                 .nodes
                 .iter()
                 .find(|node| node.status != "unchanged")
-        }) {
-            let flow = after.or(before);
-            return Some(ImpactHit {
-                relation: "indirect".to_string(),
-                confidence: "graph".to_string(),
-                reason: format!("业务流程发生变化：{}", node.title),
+        })
+    {
+        let flow = after.or(before);
+        return Some(ImpactHit {
+            relation: "indirect".to_string(),
+            confidence: "graph".to_string(),
+            reason: format!("业务流程发生变化：{}", node.title),
+            evidence: node.evidence.clone(),
+            steps: matched_steps(flow, &node.file),
+            changed: Some(ChangedRef {
+                file: node.file.clone(),
+                line: node.line,
+                symbol: node.symbol.clone(),
+                title: node.title.clone(),
                 evidence: node.evidence.clone(),
-                steps: matched_steps(flow, &node.file),
-                changed: Some(ChangedRef {
-                    file: node.file.clone(),
-                    line: node.line,
-                    symbol: node.symbol.clone(),
-                    title: node.title.clone(),
-                    evidence: node.evidence.clone(),
-                }),
-            });
-        }
+            }),
+        });
     }
     None
 }
@@ -1033,11 +1033,7 @@ fn graph_hit(
     files: &[ReviewFile],
 ) -> Option<ImpactHit> {
     let flow = after.or(before)?;
-    let graph = if after.is_some() {
-        &flow.graph
-    } else {
-        &flow.graph
-    };
+    let graph = &flow.graph;
     for node in &graph.nodes {
         if node.file.is_empty() {
             continue;
@@ -1150,7 +1146,7 @@ fn graph_hit(
     None
 }
 
-fn symbol_at<'a>(file: &'a ReviewFile, line: usize) -> Option<&'a ReviewChangeSymbol> {
+fn symbol_at(file: &ReviewFile, line: usize) -> Option<&ReviewChangeSymbol> {
     if line == 0 {
         return None;
     }
@@ -1235,10 +1231,7 @@ fn parse_hunks(diff: &str) -> Vec<Hunk> {
 }
 
 fn parse_range(value: &str) -> Option<(usize, usize)> {
-    let (start, count) = value
-        .split_once(',')
-        .map(|(left, right)| (left, right))
-        .unwrap_or((value, "1"));
+    let (start, count) = value.split_once(',').unwrap_or((value, "1"));
     Some((start.parse().ok()?, count.parse().ok()?))
 }
 
@@ -2060,6 +2053,7 @@ fn changed_tests(files: &[ReviewFile]) -> Vec<TurnTest> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_risks(
     files: &[ReviewFile],
     entries: &[TurnEntrypoint],
@@ -2419,11 +2413,14 @@ mod tests {
             detail: "GET /a".to_string(),
             ..Default::default()
         };
-        assert!(!flow_steps_changed(&[step.clone()], &[step.clone()]));
+        assert!(!flow_steps_changed(
+            std::slice::from_ref(&step),
+            std::slice::from_ref(&step)
+        ));
         let mut changed = step.clone();
         changed.detail = "GET /b".to_string();
         // 方法说明变化是代码/证据变化，不是流程结构变化。
-        assert!(!flow_steps_changed(&[step.clone()], &[changed]));
+        assert!(!flow_steps_changed(std::slice::from_ref(&step), &[changed]));
         let structurally_changed = review::ReviewFlowStep {
             phase: "process".to_string(),
             ..step.clone()

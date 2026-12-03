@@ -59,6 +59,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/api/repositories/{id}/capabilities` | 覆盖矩阵：符号、调用链、注解、参数、配置、工作区等分析层及未覆盖项 |
 | `GET` | `/api/repositories/{id}/review` | 最近一次冻结报告 |
 | `GET` | `/api/repositories/{id}/review/file?path=...` | 单文件前后文本与 diff |
 | `GET` | `/api/repositories/{id}/reviews/commit?sha=<hash>` | 指定提交的 diff、父/目标流程对比、风险和受影响入口 |
@@ -115,3 +116,14 @@ API 使用常规 HTTP 状态码，错误 body 为：
 ```
 
 源码接口会规范化路径并校验仍位于登记仓库内；目录穿越请求返回 `400` / `403`，不会读取仓库外文件。
+
+## 访问校验
+
+除 MCP 外，HTTP 入口统一经过 Host / Origin / `Sec-Fetch-Site` 校验：
+
+- Host 必须是 loopback、配置的绑定地址，或 token 已配置时的 IP 字面量；
+- Origin 必须是同 host、同端口的 `http`/`https` 源；
+- `Sec-Fetch-Site: cross-site` 直接拒绝；
+- 绑定非 loopback 时，必须设置 `CODEINFO_AUTH_TOKEN`，否则启动失败；请求使用 `Authorization: Bearer <token>` 或 `X-CodeInfo-Token`。
+
+这些校验用于阻断 DNS rebinding、跨站写请求和误暴露；它们不替代网关/Nacos 的正式鉴权。
