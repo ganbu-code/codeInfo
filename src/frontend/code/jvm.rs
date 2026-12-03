@@ -33,6 +33,8 @@ pub struct JvmClass {
     pub annotations: Vec<JvmAnnotation>,
     pub methods: Vec<JvmMethod>,
     pub fields: Vec<JvmField>,
+    /// `<init>` / `<clinit>` 中的 `new` 证据；不进入方法列表，避免污染 JVM 浏览。
+    pub initializer_allocations: Vec<JvmAllocation>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -198,6 +200,15 @@ impl JvmProject {
                             method.name.clone(),
                         ));
                     }
+                }
+            }
+            for allocation in &class.initializer_allocations {
+                if allocation.class_name == target {
+                    sites.push((
+                        class.class_file.clone(),
+                        allocation.line,
+                        "initializer".to_string(),
+                    ));
                 }
             }
         }
@@ -403,6 +414,12 @@ fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmC
         .iter()
         .filter_map(parse_method)
         .collect::<Vec<_>>();
+    let initializer_allocations = class
+        .methods
+        .iter()
+        .filter(|method| matches!(method.name.as_ref(), "<init>" | "<clinit>"))
+        .flat_map(parse_initializer_allocations)
+        .collect();
     Some(JvmClass {
         name,
         super_name,
@@ -412,6 +429,7 @@ fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmC
         annotations: annotations_from_attributes(&class.attributes),
         methods,
         fields,
+        initializer_allocations,
     })
 }
 
@@ -508,6 +526,42 @@ fn parse_method(method: &cafebabe::MethodInfo<'_>) -> Option<JvmMethod> {
         allocations,
         field_accesses,
     })
+}
+
+fn parse_initializer_allocations(method: &cafebabe::MethodInfo<'_>) -> Vec<JvmAllocation> {
+    let mut allocations = Vec::new();
+    for attribute in &method.attributes {
+        let AttributeData::Code(code) = &attribute.data else {
+            continue;
+        };
+        let mut line_table: Vec<(u16, u16)> = code
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.data {
+                AttributeData::LineNumberTable(entries) => Some(
+                    entries
+                        .iter()
+                        .map(|entry| (entry.start_pc, entry.line_number))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        line_table.sort_unstable();
+        let Some(bytecode) = &code.bytecode else {
+            continue;
+        };
+        for (pc, opcode) in &bytecode.opcodes {
+            if let Opcode::New(class_name) = opcode {
+                allocations.push(JvmAllocation {
+                    class_name: normalize_class_name(class_name.as_ref()),
+                    line: line_for_pc(&line_table, *pc),
+                    opcode: "new".to_string(),
+                });
+            }
+        }
+    }
+    allocations
 }
 
 fn push_call(
@@ -734,6 +788,28 @@ mod tests {
         assert_eq!(
             project.allocation_evidence("com.acme.Impl").as_deref(),
             Some("target/classes/com/acme/Impl.class:42 · build new Impl")
+        );
+    }
+
+    #[test]
+    fn finds_initializer_allocation_evidence() {
+        let mut project = JvmProject::default();
+        project.classes.insert(
+            "com.acme.Impl".to_string(),
+            JvmClass {
+                name: "com.acme.Impl".to_string(),
+                class_file: "target/classes/com/acme/Impl.class".to_string(),
+                initializer_allocations: vec![JvmAllocation {
+                    class_name: "com.acme.Impl".to_string(),
+                    line: 7,
+                    opcode: "new".to_string(),
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            project.allocation_evidence("com.acme.Impl").as_deref(),
+            Some("target/classes/com/acme/Impl.class:7 · initializer new Impl")
         );
     }
 

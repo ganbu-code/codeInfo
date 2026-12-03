@@ -3274,7 +3274,7 @@ class PlainImpl implements DemoService {
             ),
             (
                 "src/Use.java",
-                r#"package demo; public class Use { public String call() { Service service = new A(); return service.run(); } }"#,
+                r#"package demo; public class Use { private final Service service = new A(); public String call() { return service.run(); } }"#,
             ),
         ];
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
