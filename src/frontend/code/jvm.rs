@@ -101,6 +101,8 @@ pub struct JvmAnnotation {
     pub name: String,
     pub values: Vec<String>,
     pub raw: String,
+    /// 这些注解来自 class 文件；源码侧可能是同名注解，但合并证据由 JavaProject 负责。
+    pub from_bytecode: bool,
 }
 
 impl JvmAnnotation {
@@ -482,7 +484,12 @@ fn jvm_annotation(annotation: &CafeAnnotation<'_>) -> JvmAnnotation {
     } else {
         format!("@{simple}({})", parts.join(", "))
     };
-    JvmAnnotation { name, values, raw }
+    JvmAnnotation {
+        name,
+        values,
+        raw,
+        from_bytecode: true,
+    }
 }
 
 fn annotation_type_name(descriptor: &str) -> String {
