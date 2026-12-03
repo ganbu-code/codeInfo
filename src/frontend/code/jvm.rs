@@ -49,6 +49,8 @@ pub struct JvmMethod {
     pub max_stack: u16,
     pub max_locals: u16,
     pub annotations: Vec<JvmAnnotation>,
+    /// 按形参下标保存的运行时参数注解；源码解析仍负责参数类型和默认值。
+    pub param_annotations: Vec<Vec<JvmAnnotation>>,
     pub calls: Vec<JvmCall>,
     pub allocations: Vec<JvmAllocation>,
     pub field_accesses: Vec<JvmFieldAccess>,
@@ -300,6 +302,35 @@ fn annotations_from_attributes(attributes: &[AttributeInfo<'_>]) -> Vec<JvmAnnot
     out
 }
 
+fn parameter_annotations_from_attributes(
+    attributes: &[AttributeInfo<'_>],
+    count: usize,
+) -> Vec<Vec<JvmAnnotation>> {
+    let mut out = vec![Vec::new(); count];
+    for attribute in attributes {
+        let annotations = match &attribute.data {
+            AttributeData::RuntimeVisibleParameterAnnotations(annotations)
+            | AttributeData::RuntimeInvisibleParameterAnnotations(annotations) => annotations,
+            _ => continue,
+        };
+        for (index, parameter) in annotations.iter().enumerate() {
+            let Some(target) = out.get_mut(index) else {
+                break;
+            };
+            for annotation in &parameter.annotations {
+                let converted = jvm_annotation(annotation);
+                if !target
+                    .iter()
+                    .any(|existing: &JvmAnnotation| existing.name == converted.name)
+                {
+                    target.push(converted);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn jvm_annotation(annotation: &CafeAnnotation<'_>) -> JvmAnnotation {
     let name = annotation_type_name(&annotation.type_descriptor.to_string());
     let simple = name.rsplit('.').next().unwrap_or(&name);
@@ -511,6 +542,8 @@ fn parse_method(method: &cafebabe::MethodInfo<'_>) -> Option<JvmMethod> {
             }
         }
     }
+    let param_annotations =
+        parameter_annotations_from_attributes(&method.attributes, param_count(&descriptor));
     Some(JvmMethod {
         name,
         signature: descriptor_to_signature(&descriptor),
@@ -522,6 +555,7 @@ fn parse_method(method: &cafebabe::MethodInfo<'_>) -> Option<JvmMethod> {
         max_stack,
         max_locals,
         annotations: annotations_from_attributes(&method.attributes),
+        param_annotations,
         calls,
         allocations,
         field_accesses,

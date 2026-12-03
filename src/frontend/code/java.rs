@@ -269,11 +269,17 @@ impl JavaProject {
                 }
             }
             for method in &mut class.methods {
+                let param_len = method.params.len();
                 for jvm_method in jvm_class.methods.iter().filter(|jvm_method| {
                     jvm_method.name == method.name
-                        && param_count(&jvm_method.descriptor) == method.params.len()
+                        && param_count(&jvm_method.descriptor) == param_len
                 }) {
                     merge_annotations(&mut method.annotations, &jvm_method.annotations);
+                    for (param, annotations) in
+                        method.params.iter_mut().zip(&jvm_method.param_annotations)
+                    {
+                        merge_annotations(&mut param.annotations, annotations);
+                    }
                 }
             }
         }
@@ -443,6 +449,32 @@ impl JavaProject {
         candidates
     }
 
+    /// `@Bean` 方法声明的返回类型也是可注入候选；它没有类级注解，
+    /// 但比“仅类型关系”强。返回接口时仍要靠 `new`/其他证据定位实现。
+    fn bean_method_evidence(&self, class_fqn: &str) -> Option<String> {
+        for owner in self.classes.values() {
+            for method in &owner.methods {
+                if !method
+                    .annotations
+                    .iter()
+                    .any(|annotation| annotation.name == "Bean")
+                {
+                    continue;
+                }
+                let Some(returned) = self.resolve_type(&method.return_type, owner) else {
+                    continue;
+                };
+                if returned.fqn == class_fqn {
+                    return Some(format!(
+                        "@Bean {}() · {}:{}",
+                        method.name, owner.file, method.line
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     fn grade_implementation(&self, candidate: &mut ImplementationCandidate) {
         let Some(class) = self.classes.get(&candidate.class_fqn) else {
             return;
@@ -450,6 +482,11 @@ impl JavaProject {
         if let Some(site) = self.jvm.allocation_evidence(&candidate.class_fqn) {
             candidate.evidence = format!("{} · JVM 实例化 {}", candidate.evidence, site);
             candidate.confidence = 0.92;
+            return;
+        }
+        if let Some(bean) = self.bean_method_evidence(&candidate.class_fqn) {
+            candidate.evidence = format!("{} · {}", candidate.evidence, bean);
+            candidate.confidence = 0.88;
             return;
         }
         if let Some(bean) = spring_bean_annotation(class) {
@@ -3257,6 +3294,36 @@ class PlainImpl implements DemoService {
     }
 
     #[test]
+    fn ranks_bean_method_return_type() {
+        let source = r#"
+package demo;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+interface DemoService { String run(); }
+
+class PlainImpl implements DemoService {
+    public String run() { return "plain"; }
+}
+
+@Configuration
+class Config {
+    @Bean
+    PlainImpl service() { return new PlainImpl(); }
+}
+"#;
+        let project = JavaProject::from_sources(&[("src/Demo.java", source)]);
+        let candidates = project.dispatch_candidates("demo.DemoService");
+        let bean = candidates
+            .iter()
+            .find(|candidate| candidate.class_fqn == "demo.PlainImpl")
+            .expect("bean impl");
+        assert_eq!(bean.confidence, 0.88);
+        assert!(bean.evidence.contains("@Bean service()"));
+    }
+
+    #[test]
     fn ranks_allocated_impl_with_jvm_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let files = [
@@ -3341,13 +3408,19 @@ import java.lang.annotation.*;
     String[] value() default {};
 }
 
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.PARAMETER)
+@interface Mark {
+    String value();
+}
+
 @RestController
 @RequestMapping("/api")
 public class Demo {
     private static final String PATH = "/hello";
 
     @RequestMapping(PATH)
-    public String hello() { return "ok"; }
+    public String hello(@Mark("p") String name) { return "ok"; }
 }
 "#;
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -3385,6 +3458,14 @@ public class Demo {
             .expect("mapping");
         assert_eq!(mapping.values, vec!["/hello"]);
         assert!(mapping.from_bytecode);
+        let param = method.params.first().expect("parameter");
+        let mark = param
+            .annotations
+            .iter()
+            .find(|annotation| annotation.name == "Mark")
+            .expect("parameter annotation");
+        assert_eq!(mark.values, vec!["p"]);
+        assert!(mark.from_bytecode);
 
         let entry = project
             .entries()
