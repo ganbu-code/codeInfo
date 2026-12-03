@@ -1,5 +1,5 @@
 use crate::frontend::cfg::{self, CfgCall, CfgGraph};
-use crate::frontend::jvm::{JvmCall, JvmProject, param_count};
+use crate::frontend::jvm::{JvmAnnotation, JvmCall, JvmProject, param_count};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -109,6 +109,8 @@ pub struct Annotation {
     pub name: String,
     pub values: Vec<String>,
     pub raw: String,
+    /// 注解值是否由 class 文件补全或确认；源码解析仍保留原始 raw。
+    pub from_bytecode: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,6 +229,7 @@ impl JavaProject {
             }
         }
         project.jvm = JvmProject::from_root(root);
+        project.merge_jvm_annotations();
         project.rebuild_index();
         project
     }
@@ -245,6 +248,35 @@ impl JavaProject {
 
     fn insert(&mut self, class: JavaClass) {
         self.classes.insert(class.fqn.clone(), class);
+    }
+
+    /// 用编译后的注解事实补全源码注解。源码负责 raw/路径语义，字节码负责
+    /// 常量、运行时保留注解和编译后仍存在的声明；两边都保留，避免单向覆盖。
+    fn merge_jvm_annotations(&mut self) {
+        let jvm = Arc::clone(&self.jvm);
+        for class in self.classes.values_mut() {
+            let Some(jvm_class) = jvm.class(&class.fqn) else {
+                continue;
+            };
+            merge_annotations(&mut class.annotations, &jvm_class.annotations);
+            for field in &mut class.fields {
+                if let Some(jvm_field) = jvm_class
+                    .fields
+                    .iter()
+                    .find(|jvm_field| jvm_field.name == field.name)
+                {
+                    merge_annotations(&mut field.annotations, &jvm_field.annotations);
+                }
+            }
+            for method in &mut class.methods {
+                for jvm_method in jvm_class.methods.iter().filter(|jvm_method| {
+                    jvm_method.name == method.name
+                        && param_count(&jvm_method.descriptor) == method.params.len()
+                }) {
+                    merge_annotations(&mut method.annotations, &jvm_method.annotations);
+                }
+            }
+        }
     }
 
     fn rebuild_index(&mut self) {
@@ -2549,6 +2581,25 @@ fn direct_annotations(node: Node, source: &str) -> Vec<Annotation> {
     out
 }
 
+fn merge_annotations(target: &mut Vec<Annotation>, bytecode: &[JvmAnnotation]) {
+    for fact in bytecode {
+        let name = fact.simple_name();
+        if let Some(existing) = target.iter_mut().find(|annotation| annotation.name == name) {
+            if existing.values.is_empty() {
+                existing.values = fact.values.clone();
+            }
+            existing.from_bytecode = true;
+        } else {
+            target.push(Annotation {
+                name: name.to_string(),
+                values: fact.values.clone(),
+                raw: fact.raw.clone(),
+                from_bytecode: true,
+            });
+        }
+    }
+}
+
 fn parse_annotation(node: Node, source: &str) -> Annotation {
     let raw = node
         .utf8_text(source.as_bytes())
@@ -2566,7 +2617,12 @@ fn parse_annotation(node: Node, source: &str) -> Annotation {
         .to_string();
     let mut values = Vec::new();
     collect_string_values(node, source, &mut values);
-    Annotation { name, values, raw }
+    Annotation {
+        name,
+        values,
+        raw,
+        from_bytecode: false,
+    }
 }
 
 fn collect_string_values(node: Node, source: &str, out: &mut Vec<String>) {
@@ -3146,6 +3202,75 @@ public class DemoResultConsumer {
         );
         assert!(chain.edges.iter().any(|edge| edge.kind == "PUBLISHES"));
         assert!(chain.edges.iter().any(|edge| edge.kind == "CONSUMES"));
+    }
+
+    #[test]
+    fn merges_runtime_annotations_from_class_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = r#"
+package demo;
+
+import java.lang.annotation.*;
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RestController {}
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RequestMapping {
+    String[] value() default {};
+}
+
+@RestController
+@RequestMapping("/api")
+public class Demo {
+    private static final String PATH = "/hello";
+
+    @RequestMapping(PATH)
+    public String hello() { return "ok"; }
+}
+"#;
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/Demo.java"), source).unwrap();
+        let compiled = std::process::Command::new("javac")
+            .current_dir(dir.path())
+            .args(["-d", "classes", "src/Demo.java"])
+            .status();
+        let Ok(status) = compiled else {
+            eprintln!("skip: javac not available");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skip: javac failed");
+            return;
+        }
+
+        let project = JavaProject::from_paths(dir.path(), &["src/Demo.java".to_string()]);
+        let class = project.class("demo.Demo").expect("class");
+        assert!(
+            class
+                .annotations
+                .iter()
+                .any(|annotation| annotation.name == "RestController" && annotation.from_bytecode)
+        );
+        let method = class
+            .methods
+            .iter()
+            .find(|method| method.name == "hello")
+            .expect("hello");
+        let mapping = method
+            .annotations
+            .iter()
+            .find(|annotation| annotation.name == "RequestMapping")
+            .expect("mapping");
+        assert_eq!(mapping.values, vec!["/hello"]);
+        assert!(mapping.from_bytecode);
+
+        let entry = project
+            .entries()
+            .into_iter()
+            .find(|entry| entry.method == "hello")
+            .expect("entry");
+        assert_eq!(entry.path, "/api/hello");
     }
 
     #[test]
