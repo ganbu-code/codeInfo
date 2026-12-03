@@ -1,6 +1,7 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -129,6 +130,7 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    let guard_state = state.clone();
     Router::new()
         .route("/logo.svg", get(logo_svg))
         .route("/favicon.png", get(favicon_png))
@@ -199,7 +201,136 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
+        .layer(middleware::from_fn_with_state(guard_state, security_guard))
         .with_state(state)
+}
+
+async fn security_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| request.uri().host());
+    let Some(host) = host else {
+        return forbidden("缺少 Host 头，拒绝请求");
+    };
+    if !host_allowed(host, &state.config) {
+        return forbidden("Host 不在允许列表，拒绝请求");
+    }
+    if let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        && !origin_allowed(origin, &state.config)
+    {
+        return forbidden("Origin 不在允许列表，拒绝请求");
+    }
+    if headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        == Some("cross-site")
+    {
+        return forbidden("拒绝跨站请求");
+    }
+    if !state.config.is_loopback_host() {
+        let expected = state.config.auth_token.as_deref();
+        if !token_allowed(headers, expected) {
+            return unauthorized("需要有效的 CODEINFO_AUTH_TOKEN");
+        }
+    }
+    next.run(request).await
+}
+
+fn forbidden(message: &str) -> Response {
+    (StatusCode::FORBIDDEN, message.to_string()).into_response()
+}
+
+fn unauthorized(message: &str) -> Response {
+    let mut response = (StatusCode::UNAUTHORIZED, message.to_string()).into_response();
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        "Bearer"
+            .parse()
+            .unwrap_or_else(|_| header::HeaderValue::from_static("Bearer")),
+    );
+    response
+}
+
+fn host_allowed(host: &str, config: &Config) -> bool {
+    let Some((name, port)) = split_host(host) else {
+        return false;
+    };
+    if let Some(port) = port
+        && port != config.port
+    {
+        return false;
+    }
+    let name = name.trim_matches(|character| character == '[' || character == ']');
+    let configured = config
+        .host
+        .trim_matches(|character| character == '[' || character == ']');
+    name.eq_ignore_ascii_case("localhost")
+        || name == "127.0.0.1"
+        || name == "::1"
+        || name.eq_ignore_ascii_case(configured)
+        || (config.auth_token.is_some()
+            && name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| !address.is_loopback()))
+}
+
+fn split_host(host: &str) -> Option<(&str, Option<u16>)> {
+    if host.starts_with('[') {
+        let end = host.find(']')?;
+        let name = &host[..=end];
+        let rest = &host[end + 1..];
+        if rest.is_empty() {
+            return Some((name, None));
+        }
+        let port = rest.strip_prefix(':')?.parse().ok()?;
+        return Some((name, Some(port)));
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) if !name.is_empty() && !name.contains(':') => {
+            Some((name, Some(port.parse().ok()?)))
+        }
+        _ => Some((host, None)),
+    }
+}
+
+fn origin_allowed(origin: &str, config: &Config) -> bool {
+    if origin == "null" {
+        return false;
+    }
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    let Some(scheme) = uri.scheme_str() else {
+        return false;
+    };
+    if scheme != "http" && scheme != "https" {
+        return false;
+    }
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    port == config.port && host_allowed(host, config)
+}
+
+fn token_allowed(headers: &HeaderMap, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let token = headers
+        .get("x-codeinfo-token")
+        .and_then(|value| value.to_str().ok());
+    bearer.or(token).is_some_and(|value| value == expected)
 }
 
 #[derive(Debug)]
@@ -2396,4 +2527,110 @@ fn git_stats_for(state: &AppState, repo: &Repo) -> Result<GitStats, ApiError> {
         params![json, stats.total_commits as i64, stats.error, repo.id],
     )?;
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use std::sync::Arc;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    fn test_state(host: &str, token: Option<&str>) -> (AppState, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(Config {
+            data_dir: dir.path().to_path_buf(),
+            host: host.to_string(),
+            port: 4317,
+            watch: false,
+            debounce_ms: 50,
+            max_file_bytes: 1_000_000,
+            auth_token: token.map(ToString::to_string),
+        });
+        (AppState::from_config(config).unwrap(), dir)
+    }
+
+    async fn status(
+        app: Router,
+        host: Option<&str>,
+        origin: Option<&str>,
+        token: Option<&str>,
+    ) -> StatusCode {
+        let mut builder = Request::builder().uri("/api/health");
+        if let Some(host) = host {
+            builder = builder.header(header::HOST, host);
+        }
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        app.oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn allows_loopback_host_and_origin() {
+        let (state, _dir) = test_state("127.0.0.1", None);
+        assert_eq!(
+            status(
+                router(state),
+                Some("127.0.0.1:4317"),
+                Some("http://127.0.0.1:4317"),
+                None
+            )
+            .await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_untrusted_host() {
+        let (state, _dir) = test_state("127.0.0.1", None);
+        assert_eq!(
+            status(router(state), Some("evil.example:4317"), None, None).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_untrusted_origin_and_cross_site_request() {
+        let (state, _dir) = test_state("127.0.0.1", None);
+        assert_eq!(
+            status(
+                router(state.clone()),
+                Some("127.0.0.1:4317"),
+                Some("https://evil.example"),
+                None
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        let builder = Request::builder()
+            .uri("/api/health")
+            .header(header::HOST, "127.0.0.1:4317")
+            .header("sec-fetch-site", "cross-site");
+        let response = router(state)
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn requires_token_when_bound_to_non_loopback() {
+        let (state, _dir) = test_state("0.0.0.0", Some("secret"));
+        assert_eq!(
+            status(router(state.clone()), Some("127.0.0.1:4317"), None, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(router(state), Some("127.0.0.1:4317"), None, Some("secret")).await,
+            StatusCode::OK
+        );
+    }
 }

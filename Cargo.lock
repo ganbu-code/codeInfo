@@ -189,6 +189,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tower",
  "tree-sitter",
  "tree-sitter-java",
  "tree-sitter-javascript",

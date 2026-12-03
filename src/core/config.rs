@@ -9,6 +9,8 @@ pub struct Config {
     pub watch: bool,
     pub debounce_ms: u64,
     pub max_file_bytes: u64,
+    /// 非 loopback 绑定时必须提供；本地 loopback 默认不要求。
+    pub auth_token: Option<String>,
 }
 
 impl Config {
@@ -29,6 +31,7 @@ impl Config {
         let watch = parse_bool_env("CODEINFO_WATCH", true)?;
         let debounce_ms = parse_env::<u64>("CODEINFO_DEBOUNCE_MS", 600)?.clamp(50, 10_000);
         let max_file_bytes = parse_env::<u64>("CODEINFO_MAX_FILE_BYTES", 2_000_000)?;
+        let auth_token = env_value("CODEINFO_AUTH_TOKEN");
 
         Ok(Self {
             data_dir,
@@ -37,12 +40,26 @@ impl Config {
             watch,
             debounce_ms,
             max_file_bytes,
+            auth_token,
         })
     }
 
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("codeinfo.sqlite3")
     }
+
+    pub fn is_loopback_host(&self) -> bool {
+        is_loopback_host(&self.host)
+    }
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn default_data_dir() -> PathBuf {

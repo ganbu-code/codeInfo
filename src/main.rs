@@ -14,6 +14,12 @@ async fn main() -> anyhow::Result<()> {
         return codeinfo::mcp::run_stdio(config);
     }
 
+    if !config.is_loopback_host() && config.auth_token.is_none() {
+        anyhow::bail!(
+            "绑定 {} 时必须设置 CODEINFO_AUTH_TOKEN，否则 HTTP API 会暴露给非本机请求",
+            config.host
+        );
+    }
     let state = AppState::from_config(config.clone())?;
     state.bootstrap();
 

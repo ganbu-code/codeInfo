@@ -959,6 +959,7 @@ mod tests {
             watch: false,
             debounce_ms: 50,
             max_file_bytes: 1_000_000,
+            auth_token: None,
         }
     }
 
