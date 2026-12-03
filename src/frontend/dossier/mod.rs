@@ -30,7 +30,7 @@ pub fn build_with_prompt(
     report: &ReviewReport,
     prompt: Option<String>,
 ) -> Result<ChangeDossier> {
-    let change = change_ref(report);
+    let mut change = change_ref(report);
     let change_intent = if change.source == "commit" {
         intent::from_commit(Path::new(&repo.path), &change.sha)
     } else {
@@ -59,6 +59,9 @@ pub fn build_with_prompt(
             refs: Vec::new(),
         }
     };
+    if change.source != "commit" && !change_intent.why.is_empty() {
+        change.subject = change_intent.subject.clone();
+    }
     let policy = policy::Policy::load(Path::new(&repo.path));
     let performance = complexity::build(
         Path::new(&repo.path),
