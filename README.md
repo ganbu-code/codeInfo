@@ -118,7 +118,7 @@ GET /api/v1/account-context
 - 支持 `@Bean` 返回类型和 Spring 构造器/字段初始化证据；
 - 接口实现按 `new` 实例化（含构造器/字段初始化）、`@Bean`/Spring Bean、仅类型关系分级；多候选保留歧义，不强行收敛；
 - 包树/平铺浏览类、继承关系、字段、方法描述符、行号和字节码调用；
-- JVM 模型按仓库 class 快照缓存：`notify` 监听 class 输出目录，命中时不再遍历 class 树；缓存默认最多 3 个仓库 / 512 MB，按 LRU 淘汰；
+- JVM 模型按仓库 class 快照缓存：`notify` 监听 class 输出目录，命中时不再遍历 class 树；缓存默认最多 3 个仓库 / 512 MB，按 LRU 淘汰；10 万 class 冷扫描与热请求基准见 [docs/quality.md](docs/quality.md#jvm-缓存基准)；
 - 从 class 反推源码位置；
 - 基于字节码和调用链做单次、线性的栈/堆/元空间静态推演。
 
