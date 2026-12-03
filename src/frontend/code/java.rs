@@ -3,6 +3,7 @@ use crate::frontend::jvm::{JvmCall, JvmProject, param_count};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tree_sitter::{Node, Parser};
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,7 +81,7 @@ pub struct JavaProject {
     simple_index: HashMap<String, Vec<String>>,
     /// 源码中的 extends/implements 关系；不依赖编译产物。
     type_relations: Vec<TypeRelation>,
-    pub jvm: JvmProject,
+    pub jvm: Arc<JvmProject>,
     /// 索引根目录；测试断言等需要回读方法源码时使用。`from_sources` 的
     /// 单元测试没有真实目录，此时为空。
     pub root: PathBuf,

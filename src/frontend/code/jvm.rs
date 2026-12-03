@@ -7,8 +7,12 @@
 use cafebabe::ClassAccessFlags;
 use cafebabe::attributes::AttributeData;
 use cafebabe::bytecode::Opcode;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Debug, Default)]
 pub struct JvmProject {
@@ -76,12 +80,33 @@ pub struct JvmField {
     pub signature: String,
 }
 
+struct CachedJvm {
+    fingerprint: u64,
+    project: Arc<JvmProject>,
+}
+
+static JVM_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedJvm>>> = OnceLock::new();
+
 impl JvmProject {
     /// 扫描仓库内所有 `.class`。没有编译产物时返回空模型，链路会自动回退到源码。
-    pub fn from_root(root: &Path) -> Self {
+    ///
+    /// 同一个仓库的 class 快照（路径、大小、mtime）不变时复用上次解析结果；
+    /// class 产物变化会改变指纹，从而触发重新解析。
+    pub fn from_root(root: &Path) -> Arc<Self> {
+        let files = collect_class_files(root);
+        let fingerprint = class_fingerprint(root, &files);
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let cache = JVM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(cache) = cache.lock()
+            && let Some(cached) = cache.get(&key)
+            && cached.fingerprint == fingerprint
+        {
+            return Arc::clone(&cached.project);
+        }
+
         let mut project = Self::default();
-        for path in collect_class_files(root) {
-            let Ok(bytes) = std::fs::read(&path) else {
+        for path in &files {
+            let Ok(bytes) = std::fs::read(path) else {
                 continue;
             };
             let Some(class) = parse_class_robust(&bytes) else {
@@ -89,13 +114,23 @@ impl JvmProject {
             };
             let relative = path
                 .strip_prefix(root)
-                .unwrap_or(&path)
+                .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
             let Some(parsed) = build_class(&class, &relative) else {
                 continue;
             };
             project.insert(parsed, relative.contains("test-classes"));
+        }
+        let project = Arc::new(project);
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(
+                key,
+                CachedJvm {
+                    fingerprint,
+                    project: Arc::clone(&project),
+                },
+            );
         }
         project
     }
@@ -375,6 +410,28 @@ fn line_for_pc(line_table: &[(u16, u16)], pc: usize) -> usize {
         .unwrap_or(0)
 }
 
+fn class_fingerprint(root: &Path, files: &[PathBuf]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    files.len().hash(&mut hasher);
+    for path in files {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .hash(&mut hasher);
+        if let Ok(metadata) = std::fs::metadata(path) {
+            metadata.len().hash(&mut hasher);
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            modified.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 fn collect_class_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -509,6 +566,15 @@ mod tests {
             normalize_class_name("com/acme/Outer$Inner"),
             "com.acme.Outer.Inner"
         );
+    }
+
+    #[test]
+    fn caches_same_class_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Demo.class"), b"not a class").unwrap();
+        let first = JvmProject::from_root(dir.path());
+        let second = JvmProject::from_root(dir.path());
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
