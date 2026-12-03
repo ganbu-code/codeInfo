@@ -1,0 +1,47 @@
+#!/bin/sh
+# codeInfo pre-commit：提交前把当前仓库路径交给本机 codeInfo，打印暂存变更的影响面。
+#
+# 默认只提示、不阻断；设置 CODEINFO_HOOK_STRICT=1 后，高风险关联到本次暂存
+# 文件时以非零退出码阻断提交。
+#
+# 服务未启动、超时或仓库未登记时一律跳过，不改变原有提交习惯。
+
+set -u
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+url=${CODEINFO_URL:-http://127.0.0.1:4317}
+url=${url%/}
+
+case "${CODEINFO_HOOK_STRICT:-0}" in
+  1|true|TRUE|yes|YES) strict=true ;;
+  *) strict=false ;;
+esac
+
+if ! command -v curl >/dev/null 2>&1; then
+  printf '%s\n' 'codeInfo: 未找到 curl，跳过提交前审阅' >&2
+  exit 0
+fi
+
+response=$(curl --silent --show-error --max-time 30 --get \
+  --data-urlencode "path=$root" \
+  --data-urlencode "strict=$strict" \
+  --write-out '\n__CODEINFO_HTTP__%{http_code}' \
+  "$url/api/git-hook/pre-commit" 2>/dev/null) || {
+  printf '%s\n' 'codeInfo: 本机服务未响应，跳过提交前审阅（不阻断提交）' >&2
+  exit 0
+}
+
+status=${response##*__CODEINFO_HTTP__}
+body=${response%__CODEINFO_HTTP__*}
+
+if [ "$status" != "200" ]; then
+  printf 'codeInfo: 跳过提交前审阅（HTTP %s，仓库可能尚未登记）\n' "$status" >&2
+  exit 0
+fi
+
+[ -n "$body" ] && printf '%s\n' "$body"
+
+case "$body" in
+  *CODEINFO_BLOCK=1*) exit 1 ;;
+esac
+exit 0

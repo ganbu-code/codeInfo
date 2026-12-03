@@ -66,6 +66,7 @@
 | `GET` | `/api/repositories/{id}/reviews/commit/file?sha=<hash>&path=...` | 指定提交的单文件前后文本与 diff |
 | `GET` | `/api/repositories/{id}/reviews/turn?session_id=...&turn=...` | 指定 DSH 回合冻结的完整报告 |
 | `GET` | `/api/repositories/{id}/reviews/turn/file?session_id=...&turn=...&path=...` | 指定回合冻结的单文件 patch |
+| `GET` | `/api/git-hook/pre-commit?path=<repo>&strict=false` | 本地 pre-commit 用：按暂存文件返回入口/风险文本；`strict=true` 时高风险返回 `CODEINFO_BLOCK=1` |
 
 短 SHA 会先规范化为完整 SHA。提交报告按仓库和 SHA 缓存；加 `refresh=true` 强制重算。
 

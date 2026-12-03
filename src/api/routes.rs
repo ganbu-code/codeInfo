@@ -10,7 +10,9 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -135,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/logo.svg", get(logo_svg))
         .route("/favicon.png", get(favicon_png))
         .route("/api/health", get(health))
+        .route("/api/git-hook/pre-commit", get(git_hook_pre_commit))
         .route("/api/repositories", get(list_repositories).post(register))
         .route("/api/repositories/discover", get(discover_repositories))
         .route("/api/repositories/{id}", delete(delete_repository))
@@ -2055,6 +2058,215 @@ struct ReviewFileQuery {
     path: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct GitHookQuery {
+    path: String,
+    #[serde(default)]
+    strict: bool,
+}
+
+/// 本地 `pre-commit` 的一次性入口：按仓库路径找到登记记录，基于当前工作区
+/// 审阅结果，只汇报暂存文件关联的入口和风险。默认只提示，不阻断提交。
+async fn git_hook_pre_commit(
+    State(state): State<AppState>,
+    Query(query): Query<GitHookQuery>,
+) -> Result<Response, ApiError> {
+    let target = canonical_path(&query.path);
+    let repo = {
+        let conn = state.db.read();
+        db::all_repos(&conn)?
+            .into_iter()
+            .find(|repo| canonical_path(&repo.path) == target)
+    }
+    .ok_or_else(|| ApiError::bad("该仓库尚未在 codeInfo 中登记"))?;
+    let root = repo.path.clone();
+    let (staged, unstaged) =
+        tokio::task::spawn_blocking(move || git_hook_changes(Path::new(&root)))
+            .await
+            .map_err(ApiError::internal)?;
+    if staged.is_empty() {
+        return Ok(text_response(
+            "codeInfo · 提交前影响\n暂存区没有变更，跳过。\n".to_string(),
+        ));
+    }
+    let db = state.db.clone();
+    let repo_id = repo.id;
+    let mut report = tokio::task::spawn_blocking(move || review::worktree_report(&db, repo_id))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    review::append_policy_risks(&mut report);
+    Ok(text_response(git_hook_text(
+        &repo,
+        &report,
+        &staged,
+        &unstaged,
+        query.strict,
+    )))
+}
+
+fn text_response(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
+
+fn canonical_path(raw: &str) -> PathBuf {
+    std::fs::canonicalize(raw).unwrap_or_else(|_| PathBuf::from(raw))
+}
+
+fn git_hook_changes(root: &Path) -> (Vec<String>, Vec<String>) {
+    (git_diff_names(root, true), git_diff_names(root, false))
+}
+
+fn git_diff_names(root: &Path, cached: bool) -> Vec<String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).arg("diff");
+    if cached {
+        command.arg("--cached");
+    }
+    command.args(["--name-only", "-z"]);
+    let Ok(output) = command.output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn git_hook_text(
+    repo: &Repo,
+    report: &review::ReviewReport,
+    staged: &[String],
+    unstaged: &[String],
+    strict: bool,
+) -> String {
+    let staged_set = staged.iter().cloned().collect::<BTreeSet<_>>();
+    let files = report
+        .files
+        .iter()
+        .filter(|file| staged_set.contains(&file.path))
+        .count();
+    let entries = report
+        .entrypoints
+        .iter()
+        .filter(|entry| git_hook_entry_touches(entry, &staged_set, &report.flows))
+        .collect::<Vec<_>>();
+    let risks = report
+        .risks
+        .iter()
+        .filter(|risk| {
+            risk.level == "high"
+                && (entries.iter().any(|entry| {
+                    risk.detail.contains(&entry.route) || risk.detail.contains(&entry.id)
+                }) || staged.iter().any(|path| risk.detail.contains(path)))
+        })
+        .collect::<Vec<_>>();
+    let blocks = strict && !risks.is_empty();
+    let mut out = String::new();
+    let _ = writeln!(out, "codeInfo · 提交前影响");
+    let _ = writeln!(out, "仓库: {}", repo.name);
+    let _ = writeln!(out, "暂存: {} 个文件 · 命中审阅 {} 个", staged.len(), files);
+    let _ = writeln!(
+        out,
+        "影响: {} 个入口 · 覆盖 {}",
+        entries.len(),
+        if report.impact_coverage.is_empty() {
+            "unknown"
+        } else {
+            &report.impact_coverage
+        }
+    );
+    if report.impact_coverage != "complete" {
+        let _ = writeln!(out, "注意: 影响覆盖不是 complete，0 个入口不等于没有影响。");
+    }
+    if repo.last_indexed_at.is_none() {
+        let _ = writeln!(out, "提示: 仓库尚未完成索引，入口映射可能为空。");
+    }
+    if files == 0 {
+        let _ = writeln!(
+            out,
+            "暂存文件不在最近一次审阅结果中；请先打开仓库或等待索引。"
+        );
+    }
+    for entry in entries.iter().take(8) {
+        let _ = writeln!(
+            out,
+            "- {} {} · {} ({})",
+            entry.http_method, entry.route, entry.feature, entry.relation
+        );
+    }
+    if entries.len() > 8 {
+        let _ = writeln!(out, "  还有 {} 个入口，见网页审阅页", entries.len() - 8);
+    }
+    if entries.is_empty() && files > 0 {
+        let _ = writeln!(
+            out,
+            "未把暂存文件映射到 HTTP 入口；仅凭这一点不能判定没有影响。"
+        );
+    }
+    if !risks.is_empty() {
+        let _ = writeln!(out, "高风险:");
+        for risk in risks.iter().take(5) {
+            let _ = writeln!(out, "- {}", risk.title);
+            let detail = risk.detail.trim();
+            if !detail.is_empty() {
+                let _ = writeln!(out, "  {}", truncate_chars(detail, 160));
+            }
+        }
+    }
+    if !unstaged.is_empty() {
+        let _ = writeln!(
+            out,
+            "提示: 工作区另有 {} 个未暂存文件，审阅结果可能包含它们。",
+            unstaged.len()
+        );
+    }
+    if strict {
+        let _ = writeln!(out, "CODEINFO_BLOCK={}", u8::from(blocks));
+    } else {
+        let _ = writeln!(
+            out,
+            "提示: 设置 CODEINFO_HOOK_STRICT=1 可在高风险时阻断提交。"
+        );
+    }
+    out
+}
+
+fn git_hook_entry_touches(
+    entry: &activity::TurnEntrypoint,
+    staged: &BTreeSet<String>,
+    flows: &[review::ReviewFlow],
+) -> bool {
+    if staged.contains(&entry.file) {
+        return true;
+    }
+    if staged
+        .iter()
+        .any(|path| entry.impact_evidence.contains(path) || entry.reason.contains(path))
+    {
+        return true;
+    }
+    flows
+        .iter()
+        .filter(|flow| flow.entry_id == entry.id)
+        .flat_map(|flow| flow.steps.iter())
+        .any(|step| staged.iter().any(|path| step.evidence.contains(path)))
+}
+
+fn truncate_chars(value: &str, limit: usize) -> String {
+    let mut chars = value.chars();
+    let text = chars.by_ref().take(limit).collect::<String>();
+    if chars.next().is_some() {
+        format!("{text}…")
+    } else {
+        text
+    }
+}
+
 async fn get_review_file(
     State(state): State<AppState>,
     AxumPath(repository_id): AxumPath<i64>,
@@ -2642,6 +2854,127 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    #[test]
+    fn git_hook_blocks_only_when_strict_and_linked_high_risk() {
+        let repo = Repo {
+            id: 1,
+            path: "/tmp/hook-repo".to_string(),
+            name: "hook-repo".to_string(),
+            last_indexed_at: None,
+        };
+        let report = review::ReviewReport {
+            session: None,
+            commit: None,
+            summary: review::ReviewSummary {
+                files: 1,
+                added: 1,
+                deleted: 0,
+                agent_files: 0,
+                preexisting_files: 0,
+                external_files: 1,
+                entrypoints: 1,
+                tests: 0,
+                symbols: 0,
+                unresolved_files: 0,
+                related_entries: 0,
+                other_entries: 0,
+                verified: false,
+                truncated: false,
+            },
+            files: Vec::new(),
+            entrypoints: vec![activity::TurnEntrypoint {
+                id: "demo#create".to_string(),
+                http_method: "POST".to_string(),
+                route: "/api/order".to_string(),
+                controller: "DemoController".to_string(),
+                method: "create".to_string(),
+                feature: "下单".to_string(),
+                business_goal: String::new(),
+                file: "src/Order.java".to_string(),
+                reason: String::new(),
+                relation: "direct".to_string(),
+                impact_confidence: "file".to_string(),
+                impact_evidence: "src/Order.java:12".to_string(),
+                matched_steps: Vec::new(),
+                policy: Default::default(),
+            }],
+            related_entrypoints: Vec::new(),
+            other_entries: Vec::new(),
+            flows: Vec::new(),
+            risks: vec![review::ReviewRisk {
+                level: "high".to_string(),
+                title: "写操作".to_string(),
+                detail: "POST /api/order 命中写表".to_string(),
+            }],
+            tests: Vec::new(),
+            notes: Vec::new(),
+            verified: false,
+            impact_coverage: "complete".to_string(),
+            impact_coverage_reasons: Vec::new(),
+        };
+        let staged = vec!["src/Order.java".to_string()];
+        let strict = git_hook_text(&repo, &report, &staged, &[], true);
+        assert!(strict.contains("POST /api/order"), "{strict}");
+        assert!(strict.contains("CODEINFO_BLOCK=1"), "{strict}");
+        let loose = git_hook_text(&repo, &report, &staged, &[], false);
+        assert!(!loose.contains("CODEINFO_BLOCK"), "{loose}");
+    }
+
+    #[tokio::test]
+    async fn git_hook_rejects_unregistered_repo() {
+        let (state, dir) = test_state("127.0.0.1", None);
+        let path = dir.path().join("not-registered");
+        std::fs::create_dir(&path).unwrap();
+        let uri = format!("/api/git-hook/pre-commit?path={}", path.to_string_lossy());
+        let response = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn git_hook_skips_repo_without_staged_files() {
+        let (state, dir) = test_state("127.0.0.1", None);
+        let path = dir.path().join("hook-repo");
+        std::fs::create_dir(&path).unwrap();
+        let status = Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let path = path.canonicalize().unwrap();
+        {
+            let conn = state.db.write();
+            db::upsert_repo(&conn, path.to_str().unwrap(), "hook-repo").unwrap();
+        }
+        let uri = format!("/api/git-hook/pre-commit?path={}", path.to_string_lossy());
+        let response = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:4317")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("暂存区没有变更"), "{text}");
     }
 
     #[tokio::test]

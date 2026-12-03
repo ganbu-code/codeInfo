@@ -836,6 +836,16 @@ pub fn report_light(db: &Db, repository_id: i64) -> Result<ReviewReport> {
     report_mode(db, repository_id, false)
 }
 
+/// 独立于 Agent 回合的工作区报告。Git hook 使用它，避免拿到某个已冻结
+/// 回合的旧 diff；暂存文件是否关联入口仍由调用方按路径过滤。
+pub fn worktree_report(db: &Db, repository_id: i64) -> Result<ReviewReport> {
+    let repo = {
+        let conn = db.read();
+        db::get_repo(&conn, repository_id)?.ok_or_else(|| anyhow::anyhow!("仓库记录不存在"))?
+    };
+    watch_report(db, &repo, true)
+}
+
 fn report_mode(db: &Db, repository_id: i64, include_impact: bool) -> Result<ReviewReport> {
     let session = {
         let conn = db.read();

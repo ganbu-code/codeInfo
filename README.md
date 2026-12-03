@@ -136,6 +136,17 @@ codeinfo mcp
 
 配置方式、工具列表和安全边界见 [docs/mcp.md](docs/mcp.md)。
 
+### Git pre-commit
+
+如果不想先打开网页，可以把审阅挂到已有的 `git commit` 上：
+
+```bash
+integrations/git-hooks/install.sh /path/to/java-repo
+```
+
+hook 只调用本机 HTTP 一次，打印本次暂存文件关联的入口与高风险；默认只提示，`CODEINFO_HOOK_STRICT=1` 才在高风险时阻断。服务未启动或仓库未登记时直接跳过，不改变提交习惯。安装、行为和边界见 [docs/git-hook.md](docs/git-hook.md)。
+
+
 HTTP 默认只接受 loopback Host 和同源 Origin，拒绝跨站请求；如果通过 `CODEINFO_HOST=0.0.0.0` 暴露到非本机，启动时会要求设置 `CODEINFO_AUTH_TOKEN`。前端审阅首屏会展示 `GET /api/repositories/{id}/capabilities` 返回的覆盖矩阵，入口会显示免登录/事务/字节码过期等策略证据。
 
 ## 怎么实现
@@ -250,6 +261,7 @@ npm run build            # 前端构建
 
 - [HTTP API 与 WebSocket 事件](docs/api.md)
 - [MCP 接入](docs/mcp.md)
+- [Git pre-commit](docs/git-hook.md)
 - [DSH Hooks](integrations/dsh-codeinfo-hooks/README.md)
 - [DSH 自动接入](integrations/dsh-onboarding/)
 
