@@ -1482,6 +1482,73 @@ fn review_risks(
     risks
 }
 
+/// 入口策略风险由审阅报告统一生成，HTTP 和 MCP 共用同一套判断，
+/// 避免只在 MCP 结果里出现“免登录 + 写操作”而网页看不到。
+pub fn policy_risk(
+    entry_id: &str,
+    route: &str,
+    http_method: &str,
+    policy: &crate::frontend::java::EntryPolicy,
+    has_writes: bool,
+) -> Option<ReviewRisk> {
+    if policy.auth != "permit_all" || !has_writes {
+        return None;
+    }
+    Some(ReviewRisk {
+        level: "high".to_string(),
+        title: "免登录入口存在写操作".to_string(),
+        detail: format!(
+            "{http_method} {route}（{entry_id}）带 @PermitAll，静态分析命中写表/外部副作用；这是代码层结论，网关/Nacos 是否真正放行仍需确认。"
+        ),
+    })
+}
+
+pub fn policy_risks(entries: &[TurnEntrypoint], flows: &[ReviewFlow]) -> Vec<ReviewRisk> {
+    let mut risks = Vec::new();
+    for entry in entries {
+        let flow = flows.iter().find(|flow| flow.entry_id == entry.id);
+        let has_writes = flow.is_some_and(|flow| {
+            flow.steps.iter().any(|step| {
+                step.risk
+                    || matches!(
+                        step.kind.as_str(),
+                        "db" | "mq" | "redis" | "external" | "table"
+                    )
+            })
+        }) || matches!(
+            entry.http_method.as_str(),
+            "POST" | "PUT" | "PATCH" | "DELETE"
+        );
+        if let Some(risk) = policy_risk(
+            &entry.id,
+            &entry.route,
+            &entry.http_method,
+            &entry.policy,
+            has_writes,
+        ) {
+            risks.push(risk);
+        }
+    }
+    risks.sort_by(|left, right| left.title.cmp(&right.title));
+    risks.dedup_by(|left, right| left.title == right.title);
+    risks.truncate(8);
+    risks
+}
+
+pub fn append_policy_risks(report: &mut ReviewReport) {
+    let risks = policy_risks(&report.entrypoints, &report.flows);
+    if risks.is_empty() {
+        return;
+    }
+    report.risks.retain(|risk| {
+        !risks
+            .iter()
+            .any(|added| added.title == risk.title && added.detail == risk.detail)
+    });
+    report.risks.extend(risks);
+    report.risks.truncate(10);
+}
+
 pub fn file_detail(db: &Db, repository_id: i64, path: &str) -> Result<Option<ReviewFileDetail>> {
     let conn = db.read();
     let Some(session) = latest_session(&conn, repository_id)? else {

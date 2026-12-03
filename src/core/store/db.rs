@@ -413,7 +413,7 @@ fn map_repo(row: &rusqlite::Row<'_>) -> rusqlite::Result<Repo> {
 
 /// 缓存格式版本。ReviewReport / ReviewFileDetail 的 JSON 结构发生不兼容变化时递增，
 /// 旧缓存会被忽略并重新分析，而不是把旧结构反序列化失败暴露给前端。
-pub const COMMIT_REVIEW_CACHE_VERSION: i64 = 40;
+pub const COMMIT_REVIEW_CACHE_VERSION: i64 = 41;
 const COMMIT_REVIEW_CACHE_LIMIT: i64 = 24;
 const COMMIT_REVIEW_FILE_CACHE_LIMIT: i64 = 240;
 

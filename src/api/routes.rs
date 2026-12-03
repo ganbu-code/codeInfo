@@ -2042,7 +2042,12 @@ async fn get_review(
     } else {
         review::report(&state.db, repository_id)
     };
-    report.map(Json).map_err(ApiError::internal)
+    report
+        .map(|mut report| {
+            review::append_policy_risks(&mut report);
+            Json(report)
+        })
+        .map_err(ApiError::internal)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2105,10 +2110,55 @@ async fn get_turn_review(
     Query(query): Query<TurnReviewQuery>,
 ) -> Result<Json<review::ReviewReport>, ApiError> {
     require_repo(&state, repository_id)?;
-    let report = review::report_for_turn(&state.db, repository_id, &query.session_id, query.turn)
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "历史轮次审阅快照不存在"))?;
+    let mut report =
+        review::report_for_turn(&state.db, repository_id, &query.session_id, query.turn)
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "历史轮次审阅快照不存在"))?;
+    review::append_policy_risks(&mut report);
     Ok(Json(report))
+}
+
+fn append_policy_risks_to_json(value: &mut JsonValue) {
+    let entries = value
+        .get("entrypoints")
+        .cloned()
+        .and_then(|value| {
+            serde_json::from_value::<Vec<crate::frontend::activity::TurnEntrypoint>>(value).ok()
+        })
+        .unwrap_or_default();
+    let flows = value
+        .get("flows")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<Vec<review::ReviewFlow>>(value).ok())
+        .unwrap_or_default();
+    let risks = review::policy_risks(&entries, &flows);
+    if risks.is_empty() {
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let list = object
+        .entry("risks")
+        .or_insert_with(|| JsonValue::Array(Vec::new()));
+    let Some(array) = list.as_array_mut() else {
+        return;
+    };
+    let existing = array
+        .iter()
+        .filter_map(|risk| Some((risk.get("title")?.as_str()?, risk.get("detail")?.as_str()?)))
+        .map(|(title, detail)| format!("{title}\u{0}{detail}"))
+        .collect::<std::collections::BTreeSet<_>>();
+    for risk in risks {
+        let key = format!("{}\u{0}{}", risk.title, risk.detail);
+        if existing.contains(&key) {
+            continue;
+        }
+        if let Ok(value) = serde_json::to_value(risk) {
+            array.push(value);
+        }
+    }
+    array.truncate(10);
 }
 
 async fn get_commit_review(
@@ -2129,15 +2179,18 @@ async fn get_commit_review(
         if let Some(raw) = cached
             && let Ok(value) = serde_json::from_str::<JsonValue>(&raw)
         {
+            let mut value = value;
+            append_policy_risks_to_json(&mut value);
             return Ok(Json(value));
         }
     }
-    let report = tokio::task::spawn_blocking(move || {
+    let mut report = tokio::task::spawn_blocking(move || {
         crate::frontend::commit_review::report(Path::new(&root), &sha)
     })
     .await
     .map_err(ApiError::internal)?
     .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+    review::append_policy_risks(&mut report);
     let value = serde_json::to_value(&report).map_err(ApiError::internal)?;
     let raw = serde_json::to_string(&value).map_err(ApiError::internal)?;
     crate::core::db::commit_review_cache_put(&state.db.write(), repository_id, &cache_sha, &raw)

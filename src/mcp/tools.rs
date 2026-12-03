@@ -4,11 +4,11 @@
 //! 入口级工具保留证据和置信度；仓库级工具只返回定位所需的事实。
 
 use super::{AppState, clip, integer_arg, limit_arg, load_repo, recent_changes, string_arg};
-use crate::frontend::activity::TurnEntrypoint;
 use crate::frontend::flow::FlowGraph;
-use crate::frontend::java::{ChainView, EntryPolicy};
+use crate::frontend::java::ChainView;
 use crate::frontend::jvm::JvmClass;
 use crate::frontend::python::{PythonProject, attach_consumers};
+use crate::frontend::review::append_policy_risks;
 use crate::frontend::{brief, catalog, commit_review, review, runtime, schema};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -58,81 +58,13 @@ pub(super) fn policy_risk_for_chain(
     chain: &ChainView,
 ) -> Option<crate::frontend::review::ReviewRisk> {
     let has_writes = !chain.side_effects.is_empty();
-    policy_risk(
+    crate::frontend::review::policy_risk(
         &chain.entry.id,
         &chain.entry.path,
         &chain.entry.http_method,
         &chain.entry.policy,
         has_writes,
     )
-}
-
-fn policy_risk(
-    entry_id: &str,
-    route: &str,
-    http_method: &str,
-    policy: &EntryPolicy,
-    has_writes: bool,
-) -> Option<crate::frontend::review::ReviewRisk> {
-    if policy.auth != "permit_all" || !has_writes {
-        return None;
-    }
-    Some(crate::frontend::review::ReviewRisk {
-        level: "high".to_string(),
-        title: "免登录入口存在写操作".to_string(),
-        detail: format!(
-            "{http_method} {route}（{entry_id}）带 @PermitAll，静态分析命中写表/外部副作用；这是代码层结论，网关/Nacos 是否真正放行仍需确认。"
-        ),
-    })
-}
-
-pub(super) fn policy_risks(
-    entries: &[TurnEntrypoint],
-    flows: &[crate::frontend::review::ReviewFlow],
-) -> Vec<crate::frontend::review::ReviewRisk> {
-    let mut risks = Vec::new();
-    for entry in entries {
-        let flow = flows.iter().find(|flow| flow.entry_id == entry.id);
-        let has_writes = flow.is_some_and(|flow| {
-            flow.steps.iter().any(|step| {
-                step.risk
-                    || matches!(
-                        step.kind.as_str(),
-                        "db" | "mq" | "redis" | "external" | "table"
-                    )
-            })
-        }) || matches!(
-            entry.http_method.as_str(),
-            "POST" | "PUT" | "PATCH" | "DELETE"
-        );
-        if let Some(risk) = policy_risk(
-            &entry.id,
-            &entry.route,
-            &entry.http_method,
-            &entry.policy,
-            has_writes,
-        ) {
-            risks.push(risk);
-        }
-    }
-    risks.sort_by(|left, right| left.title.cmp(&right.title));
-    risks.dedup_by(|left, right| left.title == right.title);
-    risks.truncate(8);
-    risks
-}
-
-pub(super) fn append_policy_risks(report: &mut crate::frontend::review::ReviewReport) {
-    let risks = policy_risks(&report.entrypoints, &report.flows);
-    if risks.is_empty() {
-        return;
-    }
-    report.risks.retain(|risk| {
-        !risks
-            .iter()
-            .any(|added| added.title == risk.title && added.detail == risk.detail)
-    });
-    report.risks.extend(risks);
-    report.risks.truncate(10);
 }
 
 fn optional_usize(arguments: &Value, name: &str) -> Option<usize> {

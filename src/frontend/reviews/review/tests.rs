@@ -492,3 +492,20 @@ fn binary_detection_handles_utf8() {
     assert!(!is_binary(b"hello\n"));
     assert!(is_binary(b"a\0b"));
 }
+
+#[test]
+fn policy_risk_flags_permit_all_write_entry() {
+    let policy = crate::frontend::java::EntryPolicy {
+        auth: "permit_all".to_string(),
+        auth_evidence: vec!["@PermitAll".to_string()],
+        ..Default::default()
+    };
+    let risk = policy_risk("entry-1", "/api/write", "POST", &policy, true)
+        .expect("permit_all + write should produce a risk");
+    assert_eq!(risk.level, "high");
+    assert!(risk.detail.contains("POST /api/write"));
+    assert!(
+        policy_risk("entry-1", "/api/read", "GET", &policy, false).is_none(),
+        "无写操作的 GET 不应制造写风险"
+    );
+}
