@@ -1168,6 +1168,13 @@ interface DossierComplexity {
   basis?: string[];
 }
 
+interface DossierEvidence {
+  kind: string;
+  path: string;
+  line: number;
+  detail: string;
+}
+
 interface DossierMethodPerformance {
   name: string;
   file: string;
@@ -1176,6 +1183,7 @@ interface DossierMethodPerformance {
   end_line: number;
   time: DossierComplexity;
   space: DossierComplexity;
+  evidence: DossierEvidence[];
   metrics: {
     lines: number;
     loops: number;
@@ -1227,7 +1235,7 @@ interface DossierAnswer {
   status: string;
   text: string;
   items: string[];
-  evidence: { kind: string; path: string; line: number; detail: string }[];
+  evidence: DossierEvidence[];
 }
 
 interface ChangeDossier {
@@ -7655,7 +7663,7 @@ function renderReviewPerformance(): HTMLElement {
       : aggregate && aggregate.changed_methods
         ? badge("静态推断", aggregate.confidence === "low" ? "amber" : "blue")
         : badge("无方法", "amber");
-  head.append(el("div", "review-section-title", "性能画像"), status, el("span", "review-section-note", "仅改动范围 · 非运行测量"));
+  head.append(el("div", "review-section-title", "性能画像"), status, badge("AST/CFG", ""), el("span", "review-section-note", "仅改动范围 · 非运行测量"));
   if (state.reviewDossier && !state.reviewDossierLoading) {
     const reportButton = el("button", "btn btn-compact review-performance-report", "图文报告");
     reportButton.type = "button";
@@ -7738,7 +7746,7 @@ function renderReviewPerformance(): HTMLElement {
       `IO ${metrics.io_calls}`,
       `锁 ${metrics.locks}`,
       metrics.recursive_calls ? `递归 ${metrics.recursive_calls}` : "",
-      metrics.cfg_nodes ? `CFG ${metrics.cfg_nodes}/${metrics.cfg_edges} · 圈复杂度 ${metrics.cfg_cyclomatic}` : "CFG 未生成",
+      metrics.cfg_nodes ? `AST/CFG ${metrics.cfg_nodes}/${metrics.cfg_edges} · 圈复杂度 ${metrics.cfg_cyclomatic}` : "CFG 未生成",
     ].filter(Boolean).join(" · ")));
     row.title = [...method.time.basis || [], ...method.space.basis || []].join("；") || "结构推断";
     row.append(el("div", "review-performance-method-link", "点击定位 diff / 行号"));
@@ -7795,11 +7803,16 @@ function renderReviewPerformance(): HTMLElement {
   if (why || reason) {
     const decision = reason?.text.match(/可合并性：(PASS|WARN|FAIL|UNKNOWN)/)?.[1];
     if (decision) evidence.append(badge(`合理性 ${decision}`, decision === "FAIL" ? "red" : decision === "WARN" ? "amber" : "blue"));
-    if (why) evidence.append(el("span", "", `意图来源 ${why.status === "answered" ? "已确认" : why.status === "partial" ? "部分" : "未知"}`));
+    if (why) {
+      const isDsh = why.text.includes("DSH 用户 prompt");
+      evidence.append(el("span", "", isDsh
+        ? "DSH prompt 已采集"
+        : `意图来源 ${why.status === "answered" ? "已确认" : why.status === "partial" ? "部分" : "未采集"}`));
+    }
   }
   if (why || reason) {
     const details = el("details", "review-performance-annotations");
-    details.append(el("summary", "", `意图与合理性证据 · ${why?.status || "unknown"} / ${reason?.status || "unknown"}`));
+    details.append(el("summary", "", `意图 / DSH prompt 与合理性证据 · ${why?.status || "unknown"} / ${reason?.status || "unknown"}`));
     for (const answer of [why, reason].filter(Boolean) as DossierAnswer[]) {
       details.append(el("div", "review-performance-answer-title", `${answer.id} · ${answer.status}`));
       details.append(el("div", "review-performance-answer-text", answer.text));
@@ -7809,6 +7822,28 @@ function renderReviewPerformance(): HTMLElement {
         details.append(list);
       }
     }
+    section.append(details);
+  }
+
+  const methodEvidence = performance.methods.flatMap((method) => method.evidence || []);
+  if (methodEvidence.length) {
+    const details = el("details", "review-performance-annotations");
+    details.append(el("summary", "", `AST/CFG 证据 · ${methodEvidence.length} 条（点击定位源码）`));
+    const list = el("ul", "review-performance-answer-items");
+    for (const item of methodEvidence.slice(0, 16)) {
+      const row = el("li", "");
+      if (item.path) {
+        const link = el("button", "review-evidence-link", `${item.kind} · ${item.detail}`);
+        link.type = "button";
+        link.title = `${item.path}:${item.line}`;
+        link.onclick = () => openReviewFile(item.path, item.line);
+        row.append(link, el("span", "review-evidence-path", ` ${item.path.split("/").pop()}:${item.line}`));
+      } else {
+        row.append(el("span", "", `${item.kind} · ${item.detail}`));
+      }
+      list.append(row);
+    }
+    details.append(list);
     section.append(details);
   }
 
@@ -14200,16 +14235,21 @@ function commitSummaryText(summary: DossierSummary | null): string {
   return `${summary.time_complexity} · ${summary.changed_methods} 方法`;
 }
 
-function appendCommitSummaryBadges(parent: HTMLElement, sha: string) {
+function appendCommitSummaryBadges(
+  parent: HTMLElement,
+  sha: string,
+  includeRisk = true,
+  includePending = true,
+) {
   const summary = commitSummary(sha);
   if (!summary) return;
   if (!summary.cached) {
-    parent.append(badge("待分析", "amber"));
+    if (includePending) parent.append(badge("待分析", "amber"));
     return;
   }
   parent.append(badge(summary.time_complexity, reviewComplexityTone(summary.time_complexity)));
-  if (summary.high_risks) parent.append(badge(`高风险 ${summary.high_risks}`, "red"));
-  else if (summary.medium_risks) parent.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
+  if (includeRisk && summary.high_risks) parent.append(badge(`高风险 ${summary.high_risks}`, "red"));
+  else if (includeRisk && summary.medium_risks) parent.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
 }
 
 function gitBranchNames(): string[] {
@@ -14584,10 +14624,19 @@ function renderTodayCommits() {
     main.append(el("b", "", commit.subject), el("small", "", `${commit.author} · ${commit.short}`));
     const stats = el("span", "today-commit-stats");
     if (commit.refs.length) stats.append(badge(gitRefLabel(commit.refs[0]), "blue"));
-    appendCommitSummaryBadges(stats, commit.hash);
+    appendCommitSummaryBadges(stats, commit.hash, false, false);
     stats.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
     summary.append(time, main, stats);
     details.append(summary);
+    const actions = el("div", "today-commit-actions");
+    const open = el("button", "btn btn-compact", "查看 AST/CFG 与图文报告");
+    open.type = "button";
+    open.onclick = (event) => {
+      event.preventDefault();
+      void openCommitReview(commit.hash);
+    };
+    actions.append(open);
+    details.append(actions);
     const files = el("div", "today-files");
     if (!commit.files.length) files.append(el("div", "muted", "没有文件统计。"));
     for (const file of commit.files.slice(0, 20)) {

@@ -4949,3 +4949,9 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
 .review-performance-answer-title { margin-top: 7px; color: #2f5d49; font-size: 11px; font-weight: 700; }
 .review-performance-answer-text { margin-top: 2px; color: #4c6659; font-size: 11px; line-height: 1.5; }
 .review-performance-answer-items { margin: 3px 0 0; padding-left: 16px; color: #60766a; font-size: 10.5px; line-height: 1.5; }
+
+.today-commit-actions { display: flex; justify-content: flex-end; margin: 3px 0 7px; }
+
+.review-evidence-link { padding: 0; border: 0; background: none; color: #2f6f58; font: inherit; text-align: left; cursor: pointer; }
+.review-evidence-link:hover { text-decoration: underline; }
+.review-evidence-path { color: #8a9b91; font: 10px/1.4 var(--mono); }
