@@ -182,6 +182,31 @@ impl JvmProject {
         out
     }
 
+    /// 返回第一个可读的 `new` 实例化证据，用于接口分派候选分级。
+    /// 只证明“代码里出现过 new”，不证明 Spring 代理或反射不会走别的实现。
+    pub fn allocation_evidence(&self, class_name: &str) -> Option<String> {
+        let target = normalize_class_name(class_name);
+        let simple = target.rsplit('.').next().unwrap_or(&target);
+        let mut sites = Vec::new();
+        for class in self.classes.values() {
+            for method in &class.methods {
+                for allocation in &method.allocations {
+                    if allocation.class_name == target {
+                        sites.push((
+                            class.class_file.clone(),
+                            allocation.line,
+                            method.name.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        sites.sort();
+        sites
+            .first()
+            .map(|(file, line, method)| format!("{file}:{line} · {method} new {simple}"))
+    }
+
     pub fn is_subtype(&self, child: &str, parent: &str) -> bool {
         let mut visiting = HashSet::new();
         self.is_subtype_inner(
@@ -683,6 +708,32 @@ mod tests {
         assert_eq!(
             normalize_class_name("com/acme/Outer$Inner"),
             "com.acme.Outer.Inner"
+        );
+    }
+
+    #[test]
+    fn finds_allocation_evidence() {
+        let mut project = JvmProject::default();
+        project.classes.insert(
+            "com.acme.Impl".to_string(),
+            JvmClass {
+                name: "com.acme.Impl".to_string(),
+                class_file: "target/classes/com/acme/Impl.class".to_string(),
+                methods: vec![JvmMethod {
+                    name: "build".to_string(),
+                    allocations: vec![JvmAllocation {
+                        class_name: "com.acme.Impl".to_string(),
+                        line: 42,
+                        opcode: "new".to_string(),
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            project.allocation_evidence("com.acme.Impl").as_deref(),
+            Some("target/classes/com/acme/Impl.class:42 · build new Impl")
         );
     }
 

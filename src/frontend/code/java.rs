@@ -409,6 +409,58 @@ impl JavaProject {
         out
     }
 
+    /// 接口/父类型的候选实现，附带实例化或 Spring Bean 证据。
+    ///
+    /// `new` 和 Bean 注解只用于提高置信度，不做硬过滤：Spring 代理、反射和
+    /// 条件装配都可能绕过静态实例化，多个候选必须继续保留。
+    fn dispatch_candidates(&self, parent_fqn: &str) -> Vec<ImplementationCandidate> {
+        let mut candidates = self.implementation_candidates(parent_fqn);
+        for implementation in self.jvm.implementations(parent_fqn) {
+            if candidates
+                .iter()
+                .any(|candidate| candidate.class_fqn == implementation.name)
+            {
+                continue;
+            }
+            if self.classes.contains_key(&implementation.name) {
+                candidates.push(ImplementationCandidate {
+                    class_fqn: implementation.name.clone(),
+                    evidence: format!("JVM .class 索引 {}", implementation.class_file),
+                    relation: "jvm_implements".to_string(),
+                    confidence: 0.6,
+                });
+            }
+        }
+        for candidate in &mut candidates {
+            self.grade_implementation(candidate);
+        }
+        candidates.sort_by(|left, right| {
+            right
+                .confidence
+                .total_cmp(&left.confidence)
+                .then_with(|| left.class_fqn.cmp(&right.class_fqn))
+        });
+        candidates
+    }
+
+    fn grade_implementation(&self, candidate: &mut ImplementationCandidate) {
+        let Some(class) = self.classes.get(&candidate.class_fqn) else {
+            return;
+        };
+        if let Some(site) = self.jvm.allocation_evidence(&candidate.class_fqn) {
+            candidate.evidence = format!("{} · JVM 实例化 {}", candidate.evidence, site);
+            candidate.confidence = 0.92;
+            return;
+        }
+        if let Some(bean) = spring_bean_annotation(class) {
+            candidate.evidence = format!("{} · Spring Bean @{}", candidate.evidence, bean);
+            candidate.confidence = 0.84;
+            return;
+        }
+        candidate.evidence = format!("{} · 仅类型关系，未找到实例化证据", candidate.evidence);
+        candidate.confidence = candidate.confidence.min(0.65);
+    }
+
     /// 在类及其父类中按方法名、参数数量和可推断的实参类型匹配。
     /// 同名同参的候选会全部返回，由调用方标记歧义，不静默挑第一个。
     fn method_matches(
@@ -568,26 +620,7 @@ impl JavaProject {
         }
 
         if class.kind == "interface" {
-            let mut candidates = self.implementation_candidates(&class.fqn);
-            for implementation in self.jvm.implementations(&class.fqn) {
-                if candidates
-                    .iter()
-                    .any(|candidate| candidate.class_fqn == implementation.name)
-                {
-                    continue;
-                }
-                if let Some(source) = self.classes.get(&implementation.name) {
-                    candidates.push(ImplementationCandidate {
-                        class_fqn: source.fqn.clone(),
-                        evidence: format!(
-                            "{} · JVM .class 索引 {}",
-                            direct_evidence, implementation.class_file
-                        ),
-                        relation: "jvm_implements".to_string(),
-                        confidence: 0.7,
-                    });
-                }
-            }
+            let candidates = self.dispatch_candidates(&class.fqn);
             let mut missing_methods = Vec::new();
             let mut seen_targets = BTreeSet::new();
             for candidate in &candidates {
@@ -616,11 +649,7 @@ impl JavaProject {
                             candidate.relation
                         ),
                         &candidate.relation,
-                        if candidate.relation == "jvm_implements" {
-                            0.7
-                        } else {
-                            candidate.confidence
-                        },
+                        candidate.confidence,
                         true,
                     ));
                 }
@@ -650,10 +679,6 @@ impl JavaProject {
                         missing_methods.join("、")
                     )
                 });
-            } else if resolution.ambiguous {
-                for target in &mut resolution.targets {
-                    target.confidence = target.confidence.min(0.6);
-                }
             }
             return resolution;
         }
@@ -1388,39 +1413,13 @@ impl<'a> ChainBuilder<'a> {
                 evidence.clone(),
                 0.72,
             );
-            let mut implementations = self
-                .project
-                .implementation_candidates(&class.fqn)
-                .into_iter()
-                .map(|candidate| {
-                    (
-                        candidate.class_fqn,
-                        candidate.evidence,
-                        candidate.confidence,
-                    )
-                })
-                .collect::<Vec<_>>();
-            if implementations.is_empty() {
-                for implementation in self
-                    .project
-                    .jvm
-                    .implementations(&class.fqn)
-                    .into_iter()
-                    .take(8)
-                {
-                    if !self.project.classes.contains_key(&implementation.name) {
-                        continue;
-                    }
-                    implementations.push((
-                        implementation.name.clone(),
-                        format!("JVM .class 索引 {}", implementation.class_file),
-                        0.7,
-                    ));
-                }
-            }
+            let implementations = self.project.dispatch_candidates(&class.fqn);
             let mut dispatched = false;
             let mut missing = Vec::new();
-            for (implementation, evidence, confidence) in implementations {
+            for candidate in implementations {
+                let implementation = candidate.class_fqn;
+                let evidence = candidate.evidence;
+                let confidence = candidate.confidence;
                 let Some(implementation_class) = self.project.classes.get(&implementation) else {
                     continue;
                 };
@@ -1443,7 +1442,7 @@ impl<'a> ChainBuilder<'a> {
                         depth,
                         Some((&interface_id, "CALL_IMPL")),
                         Some(evidence.as_str()),
-                        confidence.min(0.8).max(0.7),
+                        confidence.clamp(0.6, 0.92),
                     );
                     if let Some((_, node)) = self.nodes.iter_mut().find(|(_, node)| {
                         node.id == method_node_id(&target_owner.fqn, &target.name)
@@ -2722,6 +2721,24 @@ fn table_annotation(class: &JavaClass) -> Option<String> {
         .cloned()
 }
 
+fn spring_bean_annotation(class: &JavaClass) -> Option<&str> {
+    class
+        .annotations
+        .iter()
+        .find(|annotation| {
+            matches!(
+                annotation.name.as_str(),
+                "Service"
+                    | "Component"
+                    | "Repository"
+                    | "Controller"
+                    | "RestController"
+                    | "Configuration"
+            )
+        })
+        .map(|annotation| annotation.name.as_str())
+}
+
 fn is_controller(class: &JavaClass) -> bool {
     class
         .annotations
@@ -3202,6 +3219,110 @@ public class DemoResultConsumer {
         );
         assert!(chain.edges.iter().any(|edge| edge.kind == "PUBLISHES"));
         assert!(chain.edges.iter().any(|edge| edge.kind == "CONSUMES"));
+    }
+
+    #[test]
+    fn ranks_spring_impl_above_subtype() {
+        let source = r#"
+package demo;
+
+import org.springframework.stereotype.Service;
+
+interface DemoService { String run(); }
+
+@Service
+class SpringImpl implements DemoService {
+    public String run() { return "spring"; }
+}
+
+class PlainImpl implements DemoService {
+    public String run() { return "plain"; }
+}
+"#;
+        let project = JavaProject::from_sources(&[("src/Demo.java", source)]);
+        let candidates = project.dispatch_candidates("demo.DemoService");
+        let spring = candidates
+            .iter()
+            .find(|candidate| candidate.class_fqn == "demo.SpringImpl")
+            .expect("spring impl");
+        let plain = candidates
+            .iter()
+            .find(|candidate| candidate.class_fqn == "demo.PlainImpl")
+            .expect("plain impl");
+        assert_eq!(spring.confidence, 0.84);
+        assert!(spring.evidence.contains("@Service"));
+        assert_eq!(plain.confidence, 0.65);
+        assert!(plain.evidence.contains("仅类型关系"));
+        assert!(spring.confidence > plain.confidence);
+    }
+
+    #[test]
+    fn ranks_allocated_impl_with_jvm_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            (
+                "src/Service.java",
+                r#"package demo; public interface Service { String run(); }"#,
+            ),
+            (
+                "src/A.java",
+                r#"package demo; class A implements Service { public String run() { return "a"; } }"#,
+            ),
+            (
+                "src/B.java",
+                r#"package demo; class B implements Service { public String run() { return "b"; } }"#,
+            ),
+            (
+                "src/Use.java",
+                r#"package demo; public class Use { public String call() { Service service = new A(); return service.run(); } }"#,
+            ),
+        ];
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        for (path, source) in files {
+            std::fs::write(dir.path().join(path), source).unwrap();
+        }
+        let compiled = std::process::Command::new("javac")
+            .current_dir(dir.path())
+            .args([
+                "-d",
+                "classes",
+                "src/Service.java",
+                "src/A.java",
+                "src/B.java",
+                "src/Use.java",
+            ])
+            .status();
+        let Ok(status) = compiled else {
+            eprintln!("skip: javac not available");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skip: javac failed");
+            return;
+        }
+
+        let project = JavaProject::from_paths(
+            dir.path(),
+            &[
+                "src/Service.java".to_string(),
+                "src/A.java".to_string(),
+                "src/B.java".to_string(),
+                "src/Use.java".to_string(),
+            ],
+        );
+        let candidates = project.dispatch_candidates("demo.Service");
+        let allocated = candidates
+            .iter()
+            .find(|candidate| candidate.class_fqn == "demo.A")
+            .expect("allocated impl");
+        let plain = candidates
+            .iter()
+            .find(|candidate| candidate.class_fqn == "demo.B")
+            .expect("plain impl");
+        assert_eq!(allocated.confidence, 0.92);
+        assert!(allocated.evidence.contains("JVM 实例化"));
+        assert_eq!(plain.confidence, 0.65);
+        assert!(allocated.confidence > plain.confidence);
     }
 
     #[test]
