@@ -533,6 +533,7 @@ mod tests {
             line: 8,
             feature: "Demo".to_string(),
             business_goal: "执行 Demo".to_string(),
+            policy: Default::default(),
         };
         let nodes = vec![
             node("entry", "entry", "POST /demo", "Demo · DemoController.run"),

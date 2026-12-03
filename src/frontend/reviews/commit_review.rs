@@ -719,6 +719,7 @@ fn entries(project: &JavaProject) -> Vec<TurnEntrypoint> {
             feature: entry.feature,
             business_goal: entry.business_goal,
             file: entry.file,
+            policy: entry.policy,
             reason: String::new(),
             ..TurnEntrypoint::default()
         })
@@ -1865,62 +1866,118 @@ fn graph_node_flow_changed(before: &ReviewGraphNode, after: &ReviewGraphNode) ->
     if before.kind != after.kind {
         return true;
     }
-    // 条件、循环条件、分支选择以及中间件操作变化，属于流程语义变化。
-    matches!(
-        after.kind.as_str(),
-        "decision" | "loop" | "switch" | "db" | "mq" | "redis" | "external" | "throw_end"
-    ) && (before.title != after.title || before.detail != after.detail)
+    match after.kind.as_str() {
+        // 条件/循环/分支只看条件骨架；字符串常量、日志文案变化不算结构变化。
+        "decision" | "loop" | "switch" => {
+            normalize_flow_text(&before.title) != normalize_flow_text(&after.title)
+        }
+        // 数据库/中间件节点只看操作目标（标题已包含读写/表/topic/缓存键），
+        // 不比较 detail 里的 SQL、参数或日志文案。
+        "db" | "mq" | "redis" | "external" => before.title != after.title,
+        // 异常出口忽略异常消息，只比较异常类型/源码骨架。
+        "throw" | "throw_end" => {
+            normalize_flow_text(&before.detail) != normalize_flow_text(&after.detail)
+        }
+        _ => false,
+    }
 }
 
 fn graph_edge_flow_changed(before: &ReviewGraphEdge, after: &ReviewGraphEdge) -> bool {
     matches!(
         after.kind.as_str(),
         "condition" | "case" | "loop" | "exception"
-    ) && before.title != after.title
+    ) && normalize_flow_text(&before.title) != normalize_flow_text(&after.title)
+}
+
+/// 结构比较只保留变量、运算符和控制流骨架；引号里的内容替换成空字符串。
+/// 这样 `"旧文案"` → `"新文案"` 不会被误判成条件或异常结构变化。
+fn normalize_flow_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for character in text.chars() {
+        match quote {
+            Some(end) => {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == end {
+                    quote = None;
+                    out.push('"');
+                    out.push('"');
+                }
+            }
+            None => {
+                if character == '"' || character == '\'' {
+                    quote = Some(character);
+                } else {
+                    out.push(character);
+                }
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn chart_structurally_changed(before: &ReviewGraph, after: &ReviewGraph) -> bool {
     if before.nodes.len() != after.nodes.len() || before.edges.len() != after.edges.len() {
         return true;
     }
-    let before_nodes: BTreeMap<&str, &ReviewGraphNode> = before
+    // 不能按 id 去重后比较 map 长度：同一对节点可能产生多条相同 id 的
+    // 连线（例如同一方法的多个返回路径）。用排序后的结构签名比较多重集，
+    // 既保留重复连线，也不把顺序变化误报成结构变化。
+    let mut before_nodes = before
         .nodes
         .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect();
-    if before_nodes.len() != after.nodes.len()
-        || after
-            .nodes
-            .iter()
-            .any(|node| !before_nodes.contains_key(node.id.as_str()))
-    {
+        .map(node_structure_signature)
+        .collect::<Vec<_>>();
+    let mut after_nodes = after
+        .nodes
+        .iter()
+        .map(node_structure_signature)
+        .collect::<Vec<_>>();
+    before_nodes.sort();
+    after_nodes.sort();
+    if before_nodes != after_nodes {
         return true;
     }
-    if after.nodes.iter().any(|node| {
-        before_nodes
-            .get(node.id.as_str())
-            .is_some_and(|old| graph_node_flow_changed(old, node))
-    }) {
-        return true;
-    }
-    let before_edges: BTreeMap<&str, &ReviewGraphEdge> = before
+
+    let mut before_edges = before
         .edges
         .iter()
-        .map(|edge| (edge.id.as_str(), edge))
-        .collect();
-    if before_edges.len() != after.edges.len()
-        || after
-            .edges
-            .iter()
-            .any(|edge| !before_edges.contains_key(edge.id.as_str()))
-    {
-        return true;
-    }
-    after.edges.iter().any(|edge| {
-        before_edges
-            .get(edge.id.as_str())
-            .is_some_and(|old| graph_edge_flow_changed(old, edge))
-    })
+        .map(edge_structure_signature)
+        .collect::<Vec<_>>();
+    let mut after_edges = after
+        .edges
+        .iter()
+        .map(edge_structure_signature)
+        .collect::<Vec<_>>();
+    before_edges.sort();
+    after_edges.sort();
+    before_edges != after_edges
+}
+
+fn node_structure_signature(node: &ReviewGraphNode) -> (String, String, String) {
+    let text = match node.kind.as_str() {
+        "decision" | "loop" | "switch" => normalize_flow_text(&node.title),
+        "db" | "mq" | "redis" | "external" => node.title.clone(),
+        "throw" | "throw_end" => normalize_flow_text(&node.detail),
+        _ => String::new(),
+    };
+    (node.id.clone(), node.kind.clone(), text)
+}
+
+fn edge_structure_signature(edge: &ReviewGraphEdge) -> (String, String, String, String) {
+    let text = if matches!(
+        edge.kind.as_str(),
+        "condition" | "case" | "loop" | "exception"
+    ) {
+        normalize_flow_text(&edge.title)
+    } else {
+        String::new()
+    };
+    (edge.from.clone(), edge.to.clone(), edge.kind.clone(), text)
 }
 
 fn graph_node_code_changed(before: &ReviewGraphNode, after: &ReviewGraphNode) -> bool {
@@ -2372,6 +2429,107 @@ mod tests {
             ..step.clone()
         };
         assert!(flow_steps_changed(&[step], &[structurally_changed]));
+    }
+
+    #[test]
+    fn string_literal_changes_do_not_change_flow_structure() {
+        let before = ReviewGraph {
+            nodes: vec![ReviewGraphNode {
+                id: "db".to_string(),
+                kind: "db".to_string(),
+                title: "写入 demo".to_string(),
+                detail: "insert into demo(value) values ('API策略')".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let after = ReviewGraph {
+            nodes: vec![ReviewGraphNode {
+                detail: "insert into demo(value) values ('新策略')".to_string(),
+                ..before.nodes[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(!chart_structurally_changed(&before, &after));
+    }
+
+    #[test]
+    fn condition_variable_changes_are_structural_but_literal_changes_are_not() {
+        let before = ReviewGraph {
+            nodes: vec![ReviewGraphNode {
+                id: "decision".to_string(),
+                kind: "decision".to_string(),
+                title: "tenantId == \"API策略\"".to_string(),
+                detail: "条件判断 · tenantId".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let literal_changed = ReviewGraph {
+            nodes: vec![ReviewGraphNode {
+                title: "tenantId == \"新策略\"".to_string(),
+                ..before.nodes[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(!chart_structurally_changed(&before, &literal_changed));
+        let variable_changed = ReviewGraph {
+            nodes: vec![ReviewGraphNode {
+                title: "statId == \"API策略\"".to_string(),
+                ..before.nodes[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(chart_structurally_changed(&before, &variable_changed));
+    }
+
+    #[test]
+    fn duplicate_edge_ids_do_not_fake_structure_change() {
+        let edge = ReviewGraphEdge {
+            id: "edge".to_string(),
+            from: "a".to_string(),
+            to: "b".to_string(),
+            kind: "sequence".to_string(),
+            title: String::new(),
+            evidence: "old".to_string(),
+            ..Default::default()
+        };
+        let before = ReviewGraph {
+            edges: vec![edge.clone(), edge.clone()],
+            ..Default::default()
+        };
+        let after = ReviewGraph {
+            edges: vec![
+                ReviewGraphEdge {
+                    evidence: "new".to_string(),
+                    ..edge.clone()
+                },
+                edge,
+            ],
+            ..Default::default()
+        };
+        assert!(!chart_structurally_changed(&before, &after));
+    }
+
+    #[test]
+    fn edge_literal_changes_are_not_structural() {
+        let before = ReviewGraph {
+            edges: vec![ReviewGraphEdge {
+                id: "edge".to_string(),
+                kind: "exception".to_string(),
+                title: "抛出 \"API策略\"".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let after = ReviewGraph {
+            edges: vec![ReviewGraphEdge {
+                title: "抛出 \"新策略\"".to_string(),
+                ..before.edges[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(!chart_structurally_changed(&before, &after));
     }
 
     #[test]

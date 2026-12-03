@@ -15,6 +15,7 @@ use std::io::{BufRead, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+mod coverage;
 mod tools;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -110,7 +111,7 @@ fn initialize_result(params: Option<&Value>) -> Value {
             "name": "codeinfo",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "只读代码分析。先用 list_repositories 取 repo_id，再用 get_repository_overview / search_symbols / list_entrypoints 定位，read_source 看原文，get_chain / get_flow / get_cfg / get_jvm_trace 追流程，get_impact / get_review 看影响。所有结果带证据、置信度或未解析项。"
+        "instructions": "只读代码分析。先用 list_repositories 取 repo_id，再用 get_repository_overview / search_symbols / list_entrypoints 定位，read_source 看原文，get_chain / get_flow / get_cfg / get_jvm_trace 追流程，get_impact / get_review 看影响。所有成功结果带 coverage 声明，说明哪些分析层没覆盖；先看 coverage，再下结论。"
     })
 }
 
@@ -135,11 +136,15 @@ fn call_tool(state: &AppState, name: &str, arguments: &Value) -> Value {
         },
     };
     match result {
-        Ok(value) => json!({
-            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()) }],
-            "structuredContent": value,
-            "isError": false
-        }),
+        Ok(mut value) => {
+            let repo = coverage::repo_from_arguments(state, arguments);
+            coverage::attach(state, &mut value, repo.as_ref());
+            json!({
+                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()) }],
+                "structuredContent": value,
+                "isError": false
+            })
+        }
         Err(message) => json!({
             "content": [{ "type": "text", "text": format!("错误: {message}") }],
             "isError": true
@@ -222,9 +227,13 @@ fn get_impact(state: &AppState, arguments: &Value) -> Result<Value, String> {
         .take(20)
         .collect::<Vec<_>>();
     let tests = impact.tests.into_iter().take(20).collect::<Vec<_>>();
+    let policy_risks = tools::policy_risk_for_chain(&chain)
+        .into_iter()
+        .collect::<Vec<_>>();
     Ok(json!({
         "entry": impact.entry,
         "summary": impact.summary,
+        "policy_risks": policy_risks,
         "changed_files": changed_files,
         "tests": tests,
         "tables": impact.tables
@@ -287,6 +296,7 @@ fn get_chain(state: &AppState, arguments: &Value) -> Result<Value, String> {
         },
         "nodes": nodes,
         "edges": edges,
+        "policy_risks": tools::policy_risk_for_chain(&chain).into_iter().collect::<Vec<_>>(),
         "unresolved": chain.unresolved,
         "truncated": total_nodes > max_nodes || total_edges > max_edges
     }))
@@ -762,6 +772,17 @@ fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "get_capabilities",
+            "description": "说明 codeInfo 实际覆盖了哪些分析层、没覆盖什么。开始分析前或对结论有疑问时先调用。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": { "type": "integer", "description": "可选；提供后按该仓库的 class 产物细化注解覆盖" }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -803,7 +824,8 @@ mod tests {
                 "get_review_file",
                 "get_commit_review_file",
                 "get_python_flow",
-                "get_git_map"
+                "get_git_map",
+                "get_capabilities"
             ]
         );
         for tool in tools {

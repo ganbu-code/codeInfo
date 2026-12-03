@@ -4,7 +4,9 @@
 //! 入口级工具保留证据和置信度；仓库级工具只返回定位所需的事实。
 
 use super::{AppState, clip, integer_arg, limit_arg, load_repo, recent_changes, string_arg};
+use crate::frontend::activity::TurnEntrypoint;
 use crate::frontend::flow::FlowGraph;
+use crate::frontend::java::{ChainView, EntryPolicy};
 use crate::frontend::jvm::JvmClass;
 use crate::frontend::python::{PythonProject, attach_consumers};
 use crate::frontend::{brief, catalog, commit_review, review, runtime, schema};
@@ -40,6 +42,7 @@ pub(super) fn dispatch(
         "get_commit_review_file" => get_commit_review_file(state, arguments),
         "get_python_flow" => get_python_flow(state, arguments),
         "get_git_map" => get_git_map(state, arguments),
+        "get_capabilities" => super::coverage::capabilities(state, arguments),
         _ => return None,
     };
     Some(result)
@@ -47,6 +50,89 @@ pub(super) fn dispatch(
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+/// 免登录入口的高风险提示。只使用 Controller 注解 + 写操作证据；
+/// 网关/Nacos 是否放行不在仓库内，必须在 detail 里明确说未知。
+pub(super) fn policy_risk_for_chain(
+    chain: &ChainView,
+) -> Option<crate::frontend::review::ReviewRisk> {
+    let has_writes = !chain.side_effects.is_empty();
+    policy_risk(
+        &chain.entry.id,
+        &chain.entry.path,
+        &chain.entry.http_method,
+        &chain.entry.policy,
+        has_writes,
+    )
+}
+
+fn policy_risk(
+    entry_id: &str,
+    route: &str,
+    http_method: &str,
+    policy: &EntryPolicy,
+    has_writes: bool,
+) -> Option<crate::frontend::review::ReviewRisk> {
+    if policy.auth != "permit_all" || !has_writes {
+        return None;
+    }
+    Some(crate::frontend::review::ReviewRisk {
+        level: "high".to_string(),
+        title: "免登录入口存在写操作".to_string(),
+        detail: format!(
+            "{http_method} {route}（{entry_id}）带 @PermitAll，静态分析命中写表/外部副作用；这是代码层结论，网关/Nacos 是否真正放行仍需确认。"
+        ),
+    })
+}
+
+pub(super) fn policy_risks(
+    entries: &[TurnEntrypoint],
+    flows: &[crate::frontend::review::ReviewFlow],
+) -> Vec<crate::frontend::review::ReviewRisk> {
+    let mut risks = Vec::new();
+    for entry in entries {
+        let flow = flows.iter().find(|flow| flow.entry_id == entry.id);
+        let has_writes = flow.is_some_and(|flow| {
+            flow.steps.iter().any(|step| {
+                step.risk
+                    || matches!(
+                        step.kind.as_str(),
+                        "db" | "mq" | "redis" | "external" | "table"
+                    )
+            })
+        }) || matches!(
+            entry.http_method.as_str(),
+            "POST" | "PUT" | "PATCH" | "DELETE"
+        );
+        if let Some(risk) = policy_risk(
+            &entry.id,
+            &entry.route,
+            &entry.http_method,
+            &entry.policy,
+            has_writes,
+        ) {
+            risks.push(risk);
+        }
+    }
+    risks.sort_by(|left, right| left.title.cmp(&right.title));
+    risks.dedup_by(|left, right| left.title == right.title);
+    risks.truncate(8);
+    risks
+}
+
+pub(super) fn append_policy_risks(report: &mut crate::frontend::review::ReviewReport) {
+    let risks = policy_risks(&report.entrypoints, &report.flows);
+    if risks.is_empty() {
+        return;
+    }
+    report.risks.retain(|risk| {
+        !risks
+            .iter()
+            .any(|added| added.title == risk.title && added.detail == risk.detail)
+    });
+    report.risks.extend(risks);
+    report.risks.truncate(10);
 }
 
 fn optional_usize(arguments: &Value, name: &str) -> Option<usize> {
@@ -600,6 +686,12 @@ fn get_flow(state: &AppState, arguments: &Value) -> Result<Value, String> {
     flow.nodes.truncate(max_nodes);
     flow.edges.truncate(max_edges);
     let mut value = to_json(flow)?;
+    value["entry"] = to_json(chain.entry.clone())?;
+    value["policy_risks"] = json!(
+        policy_risk_for_chain(&chain)
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
     value["total_nodes"] = json!(total_nodes);
     value["total_edges"] = json!(total_edges);
     value["truncated"] = json!(total_nodes > max_nodes || total_edges > max_edges);
@@ -748,6 +840,8 @@ fn get_jvm_class(state: &AppState, arguments: &Value) -> Result<Value, String> {
                 "signature": method.signature,
                 "descriptor": method.descriptor,
                 "line": method.line,
+                "annotations": method.annotations,
+                "param_annotations": method.param_annotations,
                 "calls": calls,
                 "total_calls": total_calls,
                 "calls_truncated": total_calls > max_calls,
@@ -769,10 +863,12 @@ fn get_jvm_class(state: &AppState, arguments: &Value) -> Result<Value, String> {
             "is_test": class.class_file.contains("test-classes"),
             "super_name": class.super_name,
             "interfaces": class.interfaces,
+            "annotations": class.annotations,
             "fields": class.fields.iter().map(|field| json!({
                 "name": field.name,
                 "descriptor": field.descriptor,
                 "signature": field.signature,
+                "annotations": field.annotations,
             })).collect::<Vec<_>>(),
             "implementations": implementations,
         },
@@ -854,12 +950,13 @@ fn get_review(state: &AppState, arguments: &Value) -> Result<Value, String> {
         .get("light")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let report = if light {
+    let mut report = if light {
         review::report_light(&state.db, repo.id)
     } else {
         review::report(&state.db, repo.id)
     }
     .map_err(|error| error.to_string())?;
+    append_policy_risks(&mut report);
     Ok(json!({
         "repo_id": repo.id,
         "light": light,
@@ -870,8 +967,9 @@ fn get_review(state: &AppState, arguments: &Value) -> Result<Value, String> {
 fn get_commit_review(state: &AppState, arguments: &Value) -> Result<Value, String> {
     let repo = load_repo(state, integer_arg(arguments, "repo_id")?)?;
     let sha = string_arg(arguments, "sha")?;
-    let report =
+    let mut report =
         commit_review::report(Path::new(&repo.path), &sha).map_err(|error| format!("{error:#}"))?;
+    append_policy_risks(&mut report);
     Ok(json!({
         "repo_id": repo.id,
         "sha": sha,

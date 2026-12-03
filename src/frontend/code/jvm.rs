@@ -9,6 +9,7 @@ use cafebabe::attributes::{
     Annotation as CafeAnnotation, AnnotationElementValue, AttributeData, AttributeInfo,
 };
 use cafebabe::bytecode::Opcode;
+use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -91,7 +92,7 @@ pub struct JvmField {
 
 /// 编译后注解事实。`name` 使用全限定名，`values` 只保留字符串字面量，
 /// 避免把 `method=RequestMethod.GET` 之类枚举值误当成路径。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct JvmAnnotation {
     pub name: String,
     pub values: Vec<String>,

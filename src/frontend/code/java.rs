@@ -1,12 +1,12 @@
 use crate::frontend::cfg::{self, CfgCall, CfgGraph};
 use crate::frontend::jvm::{JvmAnnotation, JvmCall, JvmProject, param_count};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree_sitter::{Node, Parser};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ChainEntry {
     pub id: String,
     pub http_method: String,
@@ -18,6 +18,9 @@ pub struct ChainEntry {
     pub line: usize,
     pub feature: String,
     pub business_goal: String,
+    /// 入口安全/事务/租户策略；来自 Controller 类和方法注解。
+    #[serde(default)]
+    pub policy: EntryPolicy,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -104,13 +107,31 @@ pub struct JavaClass {
     pub wildcard_imports: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Annotation {
     pub name: String,
     pub values: Vec<String>,
     pub raw: String,
     /// 注解值是否由 class 文件补全或确认；源码解析仍保留原始 raw。
     pub from_bytecode: bool,
+}
+
+/// 入口级策略。只声明代码里能确认的注解事实；网关/Nacos 是否真正放行
+/// 仍属于外部配置，不在这里伪造结论。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EntryPolicy {
+    /// permit_all / guarded / unknown。
+    pub auth: String,
+    pub auth_evidence: Vec<String>,
+    /// @PreAuthorize/@Secured/@RequiresPermissions 的表达式或权限值。
+    pub permissions: Vec<String>,
+    pub transactional: bool,
+    pub transaction_evidence: Vec<String>,
+    /// rollbackFor 中声明的异常类，例如 `Exception`。
+    pub rollback_for: Vec<String>,
+    pub tenant_ignore: bool,
+    /// Controller 类和方法上的注解原文，供 Agent 二次判断。
+    pub annotations: Vec<Annotation>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -929,6 +950,7 @@ impl JavaProject {
                     line: method.line,
                     feature: feature.clone(),
                     business_goal: crate::frontend::story::goal_for_method(&method.name),
+                    policy: entry_policy(class, method),
                 });
             }
         }
@@ -2785,6 +2807,145 @@ fn spring_bean_annotation(class: &JavaClass) -> Option<&str> {
         .map(|annotation| annotation.name.as_str())
 }
 
+/// 计算入口策略。方法级安全注解优先于类级；事务/租户注解分别合并。
+fn entry_policy(class: &JavaClass, method: &JavaMethod) -> EntryPolicy {
+    let security_names = [
+        "PermitAll",
+        "PreAuthorize",
+        "PostAuthorize",
+        "Secured",
+        "RolesAllowed",
+        "RequiresPermissions",
+        "RequiresRoles",
+        "RequiresAuthentication",
+        "Anonymous",
+        "IgnoreAuth",
+    ];
+    let is_security = |annotation: &&Annotation| security_names.contains(&annotation.name.as_str());
+    let method_security = method
+        .annotations
+        .iter()
+        .filter(is_security)
+        .cloned()
+        .collect::<Vec<_>>();
+    let class_security = class
+        .annotations
+        .iter()
+        .filter(is_security)
+        .cloned()
+        .collect::<Vec<_>>();
+    let effective = if method_security.is_empty() {
+        &class_security
+    } else {
+        &method_security
+    };
+    let permit_all = effective
+        .iter()
+        .any(|annotation| annotation.name == "PermitAll" || annotation.name == "Anonymous");
+    let guarded = effective.iter().any(|annotation| {
+        matches!(
+            annotation.name.as_str(),
+            "PreAuthorize"
+                | "PostAuthorize"
+                | "Secured"
+                | "RolesAllowed"
+                | "RequiresPermissions"
+                | "RequiresRoles"
+                | "RequiresAuthentication"
+                | "IgnoreAuth"
+        )
+    });
+    let auth = if permit_all {
+        "permit_all"
+    } else if guarded {
+        "guarded"
+    } else {
+        "unknown"
+    };
+    let auth_evidence = effective
+        .iter()
+        .map(|annotation| annotation.raw.clone())
+        .collect::<Vec<_>>();
+    let mut permissions = Vec::new();
+    for annotation in effective {
+        if annotation.name == "PreAuthorize" || annotation.name == "PostAuthorize" {
+            permissions.extend(annotation.values.clone());
+            if annotation.values.is_empty() && !annotation.raw.is_empty() {
+                permissions.push(annotation.raw.clone());
+            }
+        } else {
+            permissions.extend(annotation.values.clone());
+        }
+    }
+    permissions.sort();
+    permissions.dedup();
+
+    let method_transaction = method
+        .annotations
+        .iter()
+        .find(|annotation| annotation.name == "Transactional")
+        .cloned();
+    let class_transaction = class
+        .annotations
+        .iter()
+        .find(|annotation| annotation.name == "Transactional")
+        .cloned();
+    let transaction = method_transaction.or(class_transaction);
+    let mut transaction_evidence = Vec::new();
+    let mut rollback_for = Vec::new();
+    if let Some(annotation) = &transaction {
+        transaction_evidence.push(annotation.raw.clone());
+        rollback_for = rollback_for_from_raw(&annotation.raw);
+    }
+
+    let tenant_ignore = class
+        .annotations
+        .iter()
+        .chain(method.annotations.iter())
+        .any(|annotation| annotation.name == "TenantIgnore");
+
+    let mut annotations = class.annotations.clone();
+    annotations.extend(method.annotations.clone());
+    EntryPolicy {
+        auth: auth.to_string(),
+        auth_evidence,
+        permissions,
+        transactional: transaction.is_some(),
+        transaction_evidence,
+        rollback_for,
+        tenant_ignore,
+        annotations,
+    }
+}
+
+fn rollback_for_from_raw(raw: &str) -> Vec<String> {
+    let Some(start) = raw.find("rollbackFor") else {
+        return Vec::new();
+    };
+    let tail = &raw[start..];
+    let Some(eq) = tail.find('=') else {
+        return Vec::new();
+    };
+    tail[eq + 1..]
+        .trim_start_matches(|character: char| character.is_whitespace() || character == '{')
+        .trim_end_matches(|character: char| {
+            character.is_whitespace() || character == '}' || character == ')' || character == ','
+        })
+        .split(',')
+        .map(|value| {
+            value
+                .trim()
+                .trim_matches(|character: char| character == '"' || character == '\'')
+                .trim_end_matches(".class")
+                .rsplit('.')
+                .next()
+                .unwrap_or(value)
+                .to_string()
+        })
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
 fn is_controller(class: &JavaClass) -> bool {
     class
         .annotations
@@ -3120,6 +3281,73 @@ fn find_child<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_policy_reads_security_transaction_and_tenant_annotations() {
+        let class = JavaClass {
+            fqn: "com.acme.DemoController".to_string(),
+            simple: "DemoController".to_string(),
+            annotations: vec![annotation("RestController"), annotation("RequestMapping")],
+            ..JavaClass::default()
+        };
+        let method = JavaMethod {
+            name: "create".to_string(),
+            annotations: vec![
+                annotation("PermitAll"),
+                Annotation {
+                    name: "Transactional".to_string(),
+                    raw: "@Transactional(rollbackFor = Exception.class)".to_string(),
+                    ..Annotation::default()
+                },
+                annotation("TenantIgnore"),
+            ],
+            ..JavaMethod::default()
+        };
+        let policy = entry_policy(&class, &method);
+        assert_eq!(policy.auth, "permit_all");
+        assert!(policy.transactional);
+        assert_eq!(policy.rollback_for, vec!["Exception"]);
+        assert!(policy.tenant_ignore);
+        assert!(
+            policy
+                .auth_evidence
+                .iter()
+                .any(|raw| raw.contains("PermitAll"))
+        );
+    }
+
+    #[test]
+    fn entry_policy_prefers_method_security_over_class_security() {
+        let class = JavaClass {
+            annotations: vec![annotation("PermitAll")],
+            ..JavaClass::default()
+        };
+        let method = JavaMethod {
+            annotations: vec![Annotation {
+                name: "PreAuthorize".to_string(),
+                values: vec!["hasAuthority('admin')".to_string()],
+                raw: "@PreAuthorize(\"hasAuthority('admin')\")".to_string(),
+                ..Annotation::default()
+            }],
+            ..JavaMethod::default()
+        };
+        let policy = entry_policy(&class, &method);
+        assert_eq!(policy.auth, "guarded");
+        assert!(
+            policy
+                .permissions
+                .iter()
+                .any(|value| value.contains("admin"))
+        );
+    }
+
+    fn annotation(name: &str) -> Annotation {
+        Annotation {
+            name: name.to_string(),
+            raw: format!("@{name}"),
+            ..Annotation::default()
+        }
+    }
 
     const CONTROLLER: &str = r#"
 package com.acme.demo.controller;

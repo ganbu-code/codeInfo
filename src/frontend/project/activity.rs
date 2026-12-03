@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::core::dsh::{self, DshThought};
 use crate::core::model::DshEvent;
-use crate::frontend::java::JavaProject;
+use crate::frontend::java::{EntryPolicy, JavaProject};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DshTurns {
@@ -87,6 +87,9 @@ pub struct TurnEntrypoint {
     pub impact_evidence: String,
     #[serde(default)]
     pub matched_steps: Vec<usize>,
+    /// 入口安全/事务/租户策略；与 ChainEntry.policy 同源。
+    #[serde(default)]
+    pub policy: EntryPolicy,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

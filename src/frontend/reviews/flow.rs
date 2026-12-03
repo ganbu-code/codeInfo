@@ -167,6 +167,7 @@ mod tests {
                 line: 1,
                 feature: "Demo".to_string(),
                 business_goal: "演示".to_string(),
+                policy: Default::default(),
             },
             nodes,
             edges,

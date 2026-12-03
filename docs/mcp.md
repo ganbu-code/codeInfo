@@ -70,19 +70,20 @@ env:     CODEINFO_DATA_DIR=/absolute/path/to/codeInfo/data
 | `read_source` | 读取仓库相对路径的源码片段，带行号 |
 | `list_tables` | 源码推断的表结构：列、主键、逻辑删除、实体关系 |
 | `list_changes` | 最近索引到的文件变更和符号变化 |
+| `get_capabilities` | 覆盖矩阵、工具清单和已知边界；可带 `repo_id` 细化注解覆盖 |
 
 ### 入口与流程
 
 | 工具 | 用途 |
 | --- | --- |
-| `list_entrypoints` | 列出 HTTP 入口，返回 `entry`、控制器、文件、行号 |
+| `list_entrypoints` | 列出 HTTP 入口，返回 `entry`、控制器、文件、行号和入口策略 |
 | `get_impact` | 按入口返回变更文件、候选测试、表、未解析项 |
-| `get_chain` | 调用链节点、边、证据、置信度、`unresolved` |
+| `get_chain` | 调用链节点、边、证据、置信度、入口策略、`unresolved` |
 | `get_flow` | 业务流程图 IR，可附加 Python 消费端 |
 | `get_cfg` | 方法级控制流：分支、循环、跨方法展开 |
 | `get_jvm_trace` | JVM 栈帧/对象/类加载静态推演 |
 | `list_jvm_classes` | 编译产物中的 JVM class 列表 |
-| `get_jvm_class` | JVM class 的字段、方法、调用点和实现类 |
+| `get_jvm_class` | JVM class 的字段、方法、注解、调用点和实现类 |
 
 ### 业务与审阅
 
@@ -96,6 +97,45 @@ env:     CODEINFO_DATA_DIR=/absolute/path/to/codeInfo/data
 | `get_commit_review_file` | 指定 commit 中单个文件的 before/after 和 diff |
 | `get_python_flow` | Python 仓库的跨文件业务流 |
 | `get_git_map` | Git 分支/提交拓扑，可限定分支 |
+
+### 覆盖声明
+
+每个成功的 MCP 结果顶层都有 `coverage`，说明本次结果依赖了哪些证据层、哪些层没有做：
+
+```json
+{
+  "coverage": {
+    "schema_version": 1,
+    "analysis_version": "0.1.0",
+    "scope": "repository",
+    "indexed_at": "2026-12-01 10:00:00",
+    "levels": {
+      "symbols": "partial",
+      "call_graph": "static-inferred",
+      "annotations": "source+bytecode",
+      "parameter_bindings": "controller-only",
+      "literals": "none",
+      "column_usage": "none",
+      "config": "repo-keys-only",
+      "worktree": "not-checked",
+      "runtime": "none"
+    },
+    "symbols_files": 2474,
+    "symbols_with_symbols": 1814,
+    "not_covered": [
+      "660 个索引文件没有符号（Other/Config/SQL/Markdown 或解析失败文件）",
+      "字符串/日志/常量字面量的引用方",
+      "列级字段血缘",
+      "网关/Nacos/外部配置的实际生效值",
+      "运行时反射、动态代理、条件装配和真实流量",
+      "未索引的工作区改动"
+    ],
+    "unresolved_meaning": "unresolved 只表示当前调用链内有符号或边未解析；不代表未列出的分析层已经覆盖。"
+  }
+}
+```
+
+`symbols` 只有在**所有索引文件都有符号**时才是 `full`；当前仓库若有 Config/SQL/Markdown 或解析失败文件，会是 `partial`，并给出 `symbols_files` / `symbols_with_symbols`。`unresolved: []` 只代表当前链路没有未解析调用，**不代表 coverage 里的 `literals`、`column_usage`、`runtime` 已经覆盖**。需要完整矩阵时调用 `get_capabilities`。
 
 ### 用户怎么说
 
@@ -187,4 +227,8 @@ MCP 的 `tools/call` 同时返回：
 
 - 不执行方法，不读取运行时；
 - 反射目标、Spring 代理、运行时条件装配仍可能缺失；
-- 这些缺失会体现在 `unresolved` 或 `notes` 中，而不是伪造确定结论。
+- 这些缺失会体现在 `unresolved`、`coverage` 或 `notes` 中，而不是伪造确定结论。
+
+`@PermitAll` 等入口策略来自 Controller 类/方法注解，属于**代码层结论**。网关、Nacos 的 `ignore-urls` 或外部鉴权是否真正放行不在仓库内，工具会用 `high` 风险提示但不会冒充已确认的线上可达性。
+
+`@Transactional` 的 `rollbackFor`、`@TenantIgnore` 同样只报告注解事实；事务是否生效还受代理方式、调用路径和运行时配置影响。

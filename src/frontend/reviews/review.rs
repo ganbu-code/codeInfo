@@ -1194,6 +1194,7 @@ fn baseline_flows(project: &JavaProject) -> BTreeMap<String, ReviewFlow> {
             feature: entry.feature.clone(),
             business_goal: entry.business_goal.clone(),
             file: entry.file.clone(),
+            policy: entry.policy.clone(),
             reason: "任务开始时的入口快照".to_string(),
             ..TurnEntrypoint::default()
         })
@@ -4367,6 +4368,7 @@ public class TaskTimeoutWatchdogJob {
                 line: 42,
                 feature: "监测任务".to_string(),
                 business_goal: "创建监测任务".to_string(),
+                policy: Default::default(),
             },
             nodes: vec![
                 ChainNode {
