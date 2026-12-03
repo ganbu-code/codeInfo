@@ -210,12 +210,44 @@ pub struct TypeRelation {
     pub evidence: String,
 }
 
+/// 静态证据等级。不要用 0.92/0.88 这类伪精确小数：它们既不可校准，
+/// 也会让调用方误以为存在概率模型。证据本身放在 `confidence_evidence`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+impl Confidence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "高",
+            Self::Medium => "中",
+            Self::Low => "低",
+        }
+    }
+
+    /// 仅用于旧 ChainNode/ChainEdge 的数值区间；对外展示一律用 label。
+    pub fn weight(self) -> f64 {
+        match self {
+            Self::High => 0.9,
+            Self::Medium => 0.7,
+            Self::Low => 0.5,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ImplementationCandidate {
     pub class_fqn: String,
     pub evidence: String,
     pub relation: String,
-    pub confidence: f64,
+    pub confidence: Confidence,
+    /// 支撑该等级的全部证据；grade 不再在第一个命中处提前返回。
+    pub confidence_evidence: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +263,7 @@ pub struct CfgTarget {
     /// 为什么认为这个目标是可执行实现；跨接口关系不能伪装成运行事实。
     pub evidence: String,
     pub relation: String,
-    pub confidence: f64,
+    pub confidence: Confidence,
     pub inferred: bool,
 }
 
@@ -424,7 +456,11 @@ impl JavaProject {
                         .map(|edge| edge.evidence.clone())
                         .collect::<Vec<_>>()
                         .join(" → ");
-                    let confidence = if next_path.len() == 1 { 0.9 } else { 0.8 };
+                    let confidence = if next_path.len() == 1 {
+                        Confidence::Medium
+                    } else {
+                        Confidence::Low
+                    };
                     found
                         .entry(child.fqn.clone())
                         .and_modify(|existing| {
@@ -438,6 +474,7 @@ impl JavaProject {
                             evidence: evidence.clone(),
                             relation: relation.relation.clone(),
                             confidence,
+                            confidence_evidence: vec![evidence.clone()],
                         });
                 }
                 if seen.insert(child.fqn.clone()) {
@@ -468,7 +505,11 @@ impl JavaProject {
                     class_fqn: implementation.name.clone(),
                     evidence: format!("JVM .class 索引 {}", implementation.class_file),
                     relation: "jvm_implements".to_string(),
-                    confidence: 0.6,
+                    confidence: Confidence::Low,
+                    confidence_evidence: vec![format!(
+                        "JVM .class 索引 {}",
+                        implementation.class_file
+                    )],
                 });
             }
         }
@@ -478,7 +519,7 @@ impl JavaProject {
         candidates.sort_by(|left, right| {
             right
                 .confidence
-                .total_cmp(&left.confidence)
+                .cmp(&left.confidence)
                 .then_with(|| left.class_fqn.cmp(&right.class_fqn))
         });
         candidates
@@ -514,23 +555,29 @@ impl JavaProject {
         let Some(class) = self.classes.get(&candidate.class_fqn) else {
             return;
         };
+        let mut signals = Vec::new();
         if let Some(site) = self.jvm.allocation_evidence(&candidate.class_fqn) {
-            candidate.evidence = format!("{} · JVM 实例化 {}", candidate.evidence, site);
-            candidate.confidence = 0.92;
-            return;
+            signals.push(format!("JVM 实例化 {site}"));
         }
         if let Some(bean) = self.bean_method_evidence(&candidate.class_fqn) {
-            candidate.evidence = format!("{} · {}", candidate.evidence, bean);
-            candidate.confidence = 0.88;
-            return;
+            signals.push(bean);
         }
         if let Some(bean) = spring_bean_annotation(class) {
-            candidate.evidence = format!("{} · Spring Bean @{}", candidate.evidence, bean);
-            candidate.confidence = 0.84;
-            return;
+            signals.push(format!("Spring Bean @{bean}"));
         }
-        candidate.evidence = format!("{} · 仅类型关系，未找到实例化证据", candidate.evidence);
-        candidate.confidence = candidate.confidence.min(0.65);
+        if signals.is_empty() {
+            let direct = candidate.evidence.matches('→').count() == 0;
+            candidate.confidence = if direct {
+                Confidence::Medium
+            } else {
+                Confidence::Low
+            };
+            signals.push("仅类型关系，未找到实例化证据".to_string());
+        } else {
+            candidate.confidence = Confidence::High;
+        }
+        candidate.evidence = format!("{} · {}", candidate.evidence, signals.join(" · "));
+        candidate.confidence_evidence = signals;
     }
 
     /// 在类及其父类中按方法名、参数数量和可推断的实参类型匹配。
@@ -579,7 +626,7 @@ impl JavaProject {
         method: &JavaMethod,
         evidence: String,
         relation: &str,
-        confidence: f64,
+        confidence: Confidence,
         inferred: bool,
     ) -> CfgTarget {
         CfgTarget {
@@ -653,7 +700,7 @@ impl JavaProject {
                 table: self.table_for_mapper(class).map(|table| table.name),
                 evidence: format!("{direct_evidence} · Mapper 类型"),
                 relation: "mapper".to_string(),
-                confidence: 0.9,
+                confidence: Confidence::High,
                 inferred: false,
             });
             return resolution;
@@ -669,7 +716,7 @@ impl JavaProject {
                 table: self.table_for_mapper(class).map(|table| table.name),
                 evidence: format!("{direct_evidence} · Repository 类型"),
                 relation: "repository".to_string(),
-                confidence: 0.9,
+                confidence: Confidence::High,
                 inferred: false,
             });
             return resolution;
@@ -685,7 +732,7 @@ impl JavaProject {
                 table: None,
                 evidence: format!("{direct_evidence} · Feign 接口"),
                 relation: "feign".to_string(),
-                confidence: 0.8,
+                confidence: Confidence::Medium,
                 inferred: true,
             });
             return resolution;
@@ -786,14 +833,14 @@ impl JavaProject {
                 method,
                 format!("{direct_evidence} · 源码方法签名"),
                 "source_method",
-                0.95,
+                Confidence::High,
                 false,
             ));
         }
         resolution.ambiguous = resolution.targets.len() > 1;
         if resolution.ambiguous {
             for target in &mut resolution.targets {
-                target.confidence = 0.65;
+                target.confidence = Confidence::Low;
                 target.inferred = true;
             }
         }
@@ -1280,7 +1327,7 @@ impl<'a> ChainBuilder<'a> {
         depth: usize,
         parent: Option<(&str, &str)>,
     ) {
-        self.visit_method_with_confidence(class, method, depth, parent, None, 0.95);
+        self.visit_method_with_confidence(class, method, depth, parent, None, Confidence::High);
     }
 
     fn visit_method_with_confidence(
@@ -1290,7 +1337,7 @@ impl<'a> ChainBuilder<'a> {
         depth: usize,
         parent: Option<(&str, &str)>,
         relation_evidence: Option<&str>,
-        confidence: f64,
+        confidence: Confidence,
     ) {
         if depth > 8 || self.nodes.len() > 320 {
             return;
@@ -1326,7 +1373,7 @@ impl<'a> ChainBuilder<'a> {
                 .unwrap_or_else(|| class.fqn.clone()),
             file: class.file.clone(),
             line,
-            confidence,
+            confidence: confidence.weight(),
             status: "resolved".to_string(),
         });
         if let Some((from, kind)) = parent {
@@ -1337,7 +1384,7 @@ impl<'a> ChainBuilder<'a> {
                 relation_evidence
                     .map(|evidence| format!("{}:{} · {}", class.file, line, evidence))
                     .unwrap_or_else(|| format!("{}:{}", class.file, line)),
-                confidence,
+                confidence.weight(),
             );
         }
         if !self.visited.insert(id.clone()) {
@@ -1515,7 +1562,7 @@ impl<'a> ChainBuilder<'a> {
                         depth,
                         Some((&interface_id, "CALL_IMPL")),
                         Some(evidence.as_str()),
-                        confidence.clamp(0.6, 0.92),
+                        confidence,
                     );
                     if let Some((_, node)) = self.nodes.iter_mut().find(|(_, node)| {
                         node.id == method_node_id(&target_owner.fqn, &target.name)
@@ -3641,9 +3688,9 @@ class PlainImpl implements DemoService {
             .iter()
             .find(|candidate| candidate.class_fqn == "demo.PlainImpl")
             .expect("plain impl");
-        assert_eq!(spring.confidence, 0.84);
+        assert_eq!(spring.confidence, Confidence::High);
         assert!(spring.evidence.contains("@Service"));
-        assert_eq!(plain.confidence, 0.65);
+        assert_eq!(plain.confidence, Confidence::Medium);
         assert!(plain.evidence.contains("仅类型关系"));
         assert!(spring.confidence > plain.confidence);
     }
@@ -3674,7 +3721,7 @@ class Config {
             .iter()
             .find(|candidate| candidate.class_fqn == "demo.PlainImpl")
             .expect("bean impl");
-        assert_eq!(bean.confidence, 0.88);
+        assert_eq!(bean.confidence, Confidence::High);
         assert!(bean.evidence.contains("@Bean service()"));
     }
 
@@ -3683,23 +3730,39 @@ class Config {
         let dir = tempfile::tempdir().unwrap();
         let files = [
             (
+                "src/annotations/Service.java",
+                r#"package annotations; public @interface Service {}"#,
+            ),
+            (
+                "src/annotations/Bean.java",
+                r#"package annotations; public @interface Bean {}"#,
+            ),
+            (
+                "src/annotations/Configuration.java",
+                r#"package annotations; public @interface Configuration {}"#,
+            ),
+            (
                 "src/Service.java",
                 r#"package demo; public interface Service { String run(); }"#,
             ),
             (
                 "src/A.java",
-                r#"package demo; class A implements Service { public String run() { return "a"; } }"#,
+                r#"package demo; import annotations.Service; @Service class A implements demo.Service { public String run() { return "a"; } }"#,
             ),
             (
                 "src/B.java",
                 r#"package demo; class B implements Service { public String run() { return "b"; } }"#,
             ),
             (
+                "src/Config.java",
+                r#"package demo; import annotations.Bean; import annotations.Configuration; @Configuration class Config { @Bean A a() { return new A(); } }"#,
+            ),
+            (
                 "src/Use.java",
                 r#"package demo; public class Use { private final Service service = new A(); public String call() { return service.run(); } }"#,
             ),
         ];
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src/annotations")).unwrap();
         for (path, source) in files {
             std::fs::write(dir.path().join(path), source).unwrap();
         }
@@ -3708,9 +3771,13 @@ class Config {
             .args([
                 "-d",
                 "classes",
+                "src/annotations/Service.java",
+                "src/annotations/Bean.java",
+                "src/annotations/Configuration.java",
                 "src/Service.java",
                 "src/A.java",
                 "src/B.java",
+                "src/Config.java",
                 "src/Use.java",
             ])
             .status();
@@ -3726,9 +3793,13 @@ class Config {
         let project = JavaProject::from_paths(
             dir.path(),
             &[
+                "src/annotations/Service.java".to_string(),
+                "src/annotations/Bean.java".to_string(),
+                "src/annotations/Configuration.java".to_string(),
                 "src/Service.java".to_string(),
                 "src/A.java".to_string(),
                 "src/B.java".to_string(),
+                "src/Config.java".to_string(),
                 "src/Use.java".to_string(),
             ],
         );
@@ -3741,9 +3812,23 @@ class Config {
             .iter()
             .find(|candidate| candidate.class_fqn == "demo.B")
             .expect("plain impl");
-        assert_eq!(allocated.confidence, 0.92);
+        assert_eq!(allocated.confidence, Confidence::High);
         assert!(allocated.evidence.contains("JVM 实例化"));
-        assert_eq!(plain.confidence, 0.65);
+        assert!(allocated.evidence.contains("@Bean"));
+        assert!(allocated.evidence.contains("@Service"));
+        assert!(
+            allocated
+                .confidence_evidence
+                .iter()
+                .any(|signal| signal.contains("JVM 实例化"))
+        );
+        assert!(
+            allocated
+                .confidence_evidence
+                .iter()
+                .any(|signal| signal.contains("@Bean"))
+        );
+        assert_eq!(plain.confidence, Confidence::Medium);
         assert!(allocated.confidence > plain.confidence);
     }
 

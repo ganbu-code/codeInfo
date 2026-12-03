@@ -307,10 +307,10 @@ impl<'a> Builder<'a> {
                     "call",
                     format!("调用 {}.{}", target.class, target.method),
                     format!(
-                        "{} · {} · 置信度 {:.0}%",
+                        "{} · {} · 置信度 {}",
                         target.evidence,
                         target.relation,
-                        target.confidence * 100.0
+                        target.confidence.label()
                     ),
                     node.line,
                     &target.file,
@@ -444,10 +444,10 @@ impl<'a> Builder<'a> {
                     target.method
                 ),
                 format!(
-                    "{} · {} · 置信度 {:.0}%",
+                    "{} · {} · 置信度 {}",
                     target.evidence,
                     target.relation,
-                    target.confidence * 100.0
+                    target.confidence.label()
                 ),
                 target.line,
                 &target.file,
@@ -547,7 +547,7 @@ impl<'a> Builder<'a> {
                 .insert("relation".to_string(), target.relation.clone());
             node.artifacts.insert(
                 "confidence".to_string(),
-                format!("{:.0}%", target.confidence * 100.0),
+                target.confidence.label().to_string(),
             );
             node.artifacts
                 .insert("relation_evidence".to_string(), target.evidence.clone());
