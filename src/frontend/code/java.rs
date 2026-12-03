@@ -1615,7 +1615,7 @@ impl<'a> ChainBuilder<'a> {
                 confidence: 0.9,
                 status: "resolved".to_string(),
             });
-            let kind = if is_write_method(&call.method) {
+            let kind = if mapper_method_writes(mapper, &call.method) {
                 "WRITES"
             } else {
                 "READS"
@@ -1672,7 +1672,7 @@ impl<'a> ChainBuilder<'a> {
                 confidence: 0.85,
                 status: "resolved".to_string(),
             });
-            let kind = if is_write_method(&call.method) {
+            let kind = if mapper_method_writes(repository, &call.method) {
                 "WRITES"
             } else {
                 "READS"
@@ -1944,6 +1944,15 @@ impl<'a> ChainBuilder<'a> {
         let entry = self.entry;
         let nodes: Vec<ChainNode> = self.nodes.into_values().collect();
         let edges = self.edges;
+        // `tables` 只说明触达了哪张表，真正有副作用的写操作还要汇总到
+        // `side_effects`，否则调用方容易把只读链路和写链路混为一谈。
+        for edge in &edges {
+            if edge.kind == "WRITES"
+                && let Some(node) = nodes.iter().find(|node| node.id == edge.to)
+            {
+                self.side_effects.insert(format!("写表 {}", node.label));
+            }
+        }
         let method_info = self.method_info;
         let story = crate::frontend::story::build(&entry, &nodes, &edges, &method_info);
         ChainView {
@@ -2930,11 +2939,45 @@ fn local_type(method: &JavaMethod, name: &str) -> Option<String> {
 
 fn is_write_method(method: &str) -> bool {
     let method = method.to_ascii_lowercase();
+    // 读动词优先：`selectIdForUpdateByPhone` 是 `SELECT ... FOR UPDATE`
+    // 加锁读，不能因为包含 `update` 子串就判成写表。
+    if [
+        "select", "get", "find", "query", "list", "count", "exists", "page", "load", "read",
+    ]
+    .iter()
+    .any(|prefix| method.starts_with(prefix))
+    {
+        return false;
+    }
     [
         "insert", "update", "delete", "save", "remove", "create", "write", "set",
     ]
     .iter()
     .any(|needle| method.contains(needle))
+}
+
+fn mapper_method_writes(mapper: &JavaClass, method_name: &str) -> bool {
+    let Some(method) = mapper
+        .methods
+        .iter()
+        .find(|method| method.name == method_name)
+    else {
+        return is_write_method(method_name);
+    };
+    let has = |name: &str| {
+        method
+            .annotations
+            .iter()
+            .any(|annotation| annotation.name == name)
+    };
+    if has("Insert") || has("Update") || has("Delete") {
+        return true;
+    }
+    if has("Select") {
+        // `SELECT ... FOR UPDATE` 是加锁读，不是写。
+        return false;
+    }
+    is_write_method(method_name)
 }
 
 fn method_node_id(fqn: &str, method: &str) -> String {
@@ -3091,6 +3134,10 @@ public class DemoController {
     public String stats(@RequestParam String tenantId) {
         return demoService.stats(tenantId);
     }
+    @PostMapping("/save")
+    public String save(@RequestParam String id) {
+        return demoService.save(id);
+    }
 }
 "#;
 
@@ -3110,6 +3157,11 @@ public class DemoService {
         String cached = redisTemplate.opsForValue().get("demo:" + tenantId);
         return demoMapper.selectList(null).toString();
     }
+    public String save(String id) {
+        demoMapper.updateById(id);
+        demoMapper.touch(Long.valueOf(id));
+        return "ok";
+    }
 }
 "#;
 
@@ -3117,8 +3169,11 @@ public class DemoService {
 package com.acme.demo.dal;
 import com.acme.demo.dataobject.DemoDO;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface DemoMapper extends BaseMapper<DemoDO> {
+    @Update("UPDATE demo_record SET touched = 1 WHERE id = #{id}")
+    int touch(Long id);
 }
 "#;
 
@@ -3140,9 +3195,12 @@ public class DemoDO {
             ("src/DemoDO.java", ENTITY),
         ]);
         let entries = project.entries();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, "/demo/stats");
-        let chain = project.chain(&entries[0].id).unwrap();
+        assert_eq!(entries.len(), 2);
+        let stats = entries
+            .iter()
+            .find(|entry| entry.path == "/demo/stats")
+            .unwrap();
+        let chain = project.chain(&stats.id).unwrap();
         assert!(chain.tables.iter().any(|table| table == "demo_record"));
         assert!(
             chain
@@ -3161,6 +3219,43 @@ public class DemoDO {
                 .nodes
                 .iter()
                 .any(|node| node.label == "DemoMapper.selectList")
+        );
+    }
+
+    #[test]
+    fn classifies_locking_select_as_read_and_reports_table_writes() {
+        assert!(!is_write_method("selectIdForUpdateByPhone"));
+        assert!(!is_write_method("getAccounts"));
+        assert!(is_write_method("updateById"));
+        assert!(is_write_method("insertEvent"));
+        assert!(is_write_method("applySet"));
+
+        let project = JavaProject::from_sources(&[
+            ("src/DemoController.java", CONTROLLER),
+            ("src/DemoService.java", SERVICE),
+            ("src/DemoMapper.java", MAPPER),
+            ("src/DemoDO.java", ENTITY),
+        ]);
+        let entries = project.entries();
+        let save = entries
+            .iter()
+            .find(|entry| entry.path == "/demo/save")
+            .unwrap();
+        let chain = project.chain(&save.id).unwrap();
+        assert!(chain.tables.iter().any(|table| table == "demo_record"));
+        assert!(
+            chain
+                .side_effects
+                .iter()
+                .any(|effect| effect == "写表 demo_record"),
+            "写表应汇总到 side_effects: {:?}",
+            chain.side_effects
+        );
+        assert!(
+            chain
+                .edges
+                .iter()
+                .any(|edge| edge.kind == "WRITES" && edge.to == "table:demo_record")
         );
     }
 
@@ -3479,7 +3574,12 @@ public class Demo {
     fn groups_paths_and_methods() {
         let project = JavaProject::from_sources(&[("src/DemoController.java", CONTROLLER)]);
         let entries = project.entries();
-        assert_eq!(entries[0].http_method, "GET");
-        assert_eq!(entries[0].feature, "Demo");
+        assert_eq!(entries.len(), 2);
+        let get = entries
+            .iter()
+            .find(|entry| entry.http_method == "GET")
+            .expect("GET entry");
+        assert_eq!(get.path, "/demo/stats");
+        assert_eq!(get.feature, "Demo");
     }
 }
