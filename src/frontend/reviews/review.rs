@@ -27,7 +27,7 @@ const MAX_BASELINE_FILES: usize = 1_000;
 const WATCH_SESSION_ID: &str = "worktree-watch";
 const WATCH_AGENT: &str = "文件监听";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewReport {
     pub session: Option<ReviewSession>,
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct ReviewReport {
     pub impact_coverage_reasons: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewSession {
     pub id: i64,
     pub session_id: String,
@@ -68,7 +68,7 @@ pub struct ReviewSession {
     pub error: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReviewCommit {
     pub hash: String,
     pub short: String,
@@ -81,7 +81,7 @@ pub struct ReviewCommit {
     pub deletions: i64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReviewSummary {
     pub files: usize,
     pub added: i64,
@@ -102,7 +102,7 @@ pub struct ReviewSummary {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewFile {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,7 +124,7 @@ pub struct ReviewFile {
     pub unresolved_ranges: Vec<ReviewLineRange>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewFileDetail {
     pub path: String,
     pub old_text: String,

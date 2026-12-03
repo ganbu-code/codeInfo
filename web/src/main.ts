@@ -1161,6 +1161,64 @@ interface ReviewReport {
   impact_coverage_reasons?: string[];
 }
 
+interface DossierComplexity {
+  class: string;
+  status: string;
+  confidence: string;
+  basis?: string[];
+}
+
+interface DossierMethodPerformance {
+  name: string;
+  file: string;
+  change: string;
+  start_line: number;
+  end_line: number;
+  time: DossierComplexity;
+  space: DossierComplexity;
+  metrics: {
+    lines: number;
+    loops: number;
+    max_loop_depth: number;
+    branches: number;
+    allocation_sites: number;
+    allocations_in_loop: number;
+    collection_writes: number;
+    io_calls: number;
+    db_calls: number;
+    locks: number;
+    recursive_calls: number;
+  };
+}
+
+interface DossierPerformanceProfile {
+  scope: string;
+  methods: DossierMethodPerformance[];
+  aggregate: {
+    time_complexity: string;
+    space_complexity: string;
+    confidence: string;
+    changed_methods: number;
+    lines: number;
+    loops: number;
+    max_loop_depth: number;
+    allocations: number;
+    allocations_in_loop: number;
+    collection_writes: number;
+    io_calls: number;
+    db_calls: number;
+    locks: number;
+    recursive_calls: number;
+  };
+}
+
+interface ChangeDossier {
+  schema_version: number;
+  repository: { id: number; name: string };
+  change: { sha: string; short: string; subject: string };
+  performance: DossierPerformanceProfile;
+}
+
 interface DshRepoStatus {
   id: number;
   name: string;
@@ -1232,6 +1290,9 @@ interface AppState {
   reviewCommitLoading: boolean;
   reviewCommitError: string;
   reviewCommitSeq: number;
+  reviewDossier: ChangeDossier | null;
+  reviewDossierLoading: boolean;
+  reviewDossierError: string;
   reviewTurnSessionId: string | null;
   reviewTurnNumber: number | null;
   reviewTurnLoading: boolean;
@@ -1330,6 +1391,9 @@ const state: AppState = {
   reviewCommitLoading: false,
   reviewCommitError: "",
   reviewCommitSeq: 0,
+  reviewDossier: null,
+  reviewDossierLoading: false,
+  reviewDossierError: "",
   reviewTurnSessionId: null,
   reviewTurnNumber: null,
   reviewTurnLoading: false,
@@ -1691,6 +1755,9 @@ async function openRepo(id: number) {
   state.reviewCommitLoading = false;
   state.reviewCommitError = "";
   state.reviewCommitSeq = 0;
+  state.reviewDossier = null;
+  state.reviewDossierLoading = false;
+  state.reviewDossierError = "";
   state.reviewTurnSessionId = null;
   state.reviewTurnNumber = null;
   state.reviewTurnLoading = false;
@@ -6280,6 +6347,9 @@ async function loadCommitReview(sha?: string, force = false) {
   state.reviewCommitSha = commit;
   state.reviewCommitLoading = true;
   state.reviewCommitError = "";
+  state.reviewDossier = null;
+  state.reviewDossierLoading = false;
+  state.reviewDossierError = "";
   state.reviewImpactPending = false;
   state.review = null;
   state.reviewDetail = null;
@@ -6299,12 +6369,34 @@ async function loadCommitReview(sha?: string, force = false) {
     state.reviewCommitLoading = false;
     renderReview();
     renderReviewImpactSummary();
+    void loadCommitDossier(repoId, commit, seq);
   } catch (error: any) {
     if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
     state.reviewCommitLoading = false;
     state.reviewCommitError = error.message || "提交审阅加载失败";
     renderReview();
     renderReviewImpactSummary();
+  }
+}
+
+async function loadCommitDossier(repoId: number, sha: string, seq: number) {
+  state.reviewDossier = null;
+  state.reviewDossierLoading = true;
+  state.reviewDossierError = "";
+  renderReview();
+  try {
+    const query = new URLSearchParams({ sha });
+    const dossier = await api<ChangeDossier>(`/api/repositories/${repoId}/dossier?${query}`);
+    if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
+    state.reviewDossier = dossier;
+  } catch (error: any) {
+    if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
+    state.reviewDossierError = error?.message || "性能画像加载失败";
+  } finally {
+    if (state.activeRepoId === repoId && state.reviewSource === "commit" && seq === state.reviewCommitSeq) {
+      state.reviewDossierLoading = false;
+      renderReview();
+    }
   }
 }
 
@@ -6548,6 +6640,14 @@ function reviewPolicyBadges(entry: DshTurnEntrypoint): HTMLElement[] {
   if (policy.permissions?.length) {
     const node = badge(`权限 ${policy.permissions.length}`, "");
     node.title = policy.permissions.join("、");
+    badges.push(node);
+  }
+  if (policy.annotations?.length) {
+    const bytecode = policy.annotations.filter((annotation) => annotation.from_bytecode).length;
+    const node = badge(`注解 ${policy.annotations.length}${bytecode ? ` · 字节码 ${bytecode}` : ""}`, bytecode ? "blue" : "");
+    node.title = policy.annotations
+      .map((annotation) => `@${annotation.name}${annotation.from_bytecode ? "（字节码）" : "（源码）"}`)
+      .join("；");
     badges.push(node);
   }
   if (policy.bytecode_stale) {
@@ -7299,6 +7399,136 @@ function renderReviewImpactCompact(report: ReviewReport): HTMLElement {
   return section;
 }
 
+function reviewComplexityTone(complexity: string): string {
+  return /n²|n³|2\^n|n\^k/.test(complexity) ? "amber" : "";
+}
+
+function renderReviewPerformance(): HTMLElement {
+  const section = el("section", "review-section review-summary-block review-performance");
+  section.id = "review-performance";
+  const performance = state.reviewDossier?.performance;
+  const aggregate = performance?.aggregate;
+  const head = el("div", "review-section-head");
+  const status = state.reviewDossierLoading
+    ? badge("读取中", "blue")
+    : state.reviewDossierError
+      ? badge("读取失败", "red")
+      : aggregate && aggregate.changed_methods
+        ? badge("静态推断", aggregate.confidence === "low" ? "amber" : "blue")
+        : badge("无方法", "amber");
+  head.append(el("div", "review-section-title", "性能画像"), status, el("span", "review-section-note", "仅改动范围 · 非运行测量"));
+  section.append(head);
+
+  if (state.reviewDossierLoading) {
+    section.append(el("div", "review-performance-hint", "正在读取改动方法的时间/空间复杂度…"));
+    return section;
+  }
+  if (state.reviewDossierError) {
+    const row = el("div", "review-performance-hint is-error", `性能画像加载失败：${state.reviewDossierError}`);
+    const retry = el("button", "btn btn-compact", "重试");
+    retry.type = "button";
+    retry.onclick = () => {
+      const repoId = state.activeRepoId;
+      const sha = state.reviewCommitSha;
+      if (repoId && sha) void loadCommitDossier(repoId, sha, state.reviewCommitSeq);
+    };
+    row.append(retry);
+    section.append(row);
+    return section;
+  }
+  if (!performance || !aggregate || !aggregate.changed_methods) {
+    section.append(el("div", "review-performance-hint", "这个提交没有映射到可分析的改动方法；无法给出复杂度。需要 hunk → 方法映射成功。"));
+    return section;
+  }
+
+  const kpis = el("div", "review-performance-kpis");
+  const kpi = (label: string, value: string, hint: string, tone = "") => {
+    const card = el("div", "review-performance-kpi");
+    card.append(
+      el("span", "review-performance-kpi-label", label),
+      el("b", `review-performance-kpi-value ${tone}`.trim(), value),
+      el("span", "review-performance-kpi-hint", hint),
+    );
+    kpis.append(card);
+  };
+  kpi("时间复杂度", aggregate.time_complexity, "方法体结构推断", reviewComplexityTone(aggregate.time_complexity));
+  kpi("空间复杂度", aggregate.space_complexity, "分配/递归推断", reviewComplexityTone(aggregate.space_complexity));
+  kpi("改动方法", String(aggregate.changed_methods), `${aggregate.lines} 行代码`);
+  section.append(kpis);
+
+  const methods = el("div", "review-performance-methods");
+  for (const method of performance.methods.slice(0, 3)) {
+    const row = el("div", "review-performance-method");
+    const top = el("div", "review-performance-method-head");
+    const change = method.change === "added" ? "新增" : method.change === "removed" ? "删除" : "修改";
+    top.append(el("b", "review-performance-method-name", method.name), badge(change, method.change === "removed" ? "amber" : ""));
+    const complexity = el("span", "review-performance-method-complexity");
+    complexity.append(
+      el("span", "", `时间 ${method.time.class}`),
+      el("span", "", `空间 ${method.space.class}`),
+    );
+    top.append(complexity);
+    row.append(top);
+    row.append(el("div", "review-performance-method-meta", `${method.file}:${method.start_line}–${method.end_line}`));
+    const metrics = method.metrics;
+    row.append(el("div", "review-performance-metrics", [
+      `循环 ${metrics.loops}`,
+      `最大嵌套 ${metrics.max_loop_depth}`,
+      `分配 ${metrics.allocation_sites}${metrics.allocations_in_loop ? `（循环内 ${metrics.allocations_in_loop}）` : ""}`,
+      `DB ${metrics.db_calls}`,
+      `IO ${metrics.io_calls}`,
+      `锁 ${metrics.locks}`,
+      metrics.recursive_calls ? `递归 ${metrics.recursive_calls}` : "",
+    ].filter(Boolean).join(" · ")));
+    row.title = [...method.time.basis || [], ...method.space.basis || []].join("；") || "结构推断";
+    methods.append(row);
+  }
+  section.append(methods);
+  if (performance.methods.length > 3) {
+    section.append(el("div", "review-performance-more", `另有 ${performance.methods.length - 3} 个改动方法，展开完整档案查看`));
+  }
+
+  const coverage = state.coverage;
+  const entries = state.review?.entrypoints || [];
+  const annotations = entries.flatMap((entry) => entry.policy?.annotations || []);
+  const bytecodeAnnotations = annotations.filter((annotation) => annotation.from_bytecode).length;
+  const stale = entries.filter((entry) => entry.policy?.bytecode_stale).length;
+  const evidence = el("div", "review-performance-evidence");
+  if (coverage) {
+    evidence.append(
+      el("span", "", `分析覆盖：符号 ${coverageLevelLabel(coverage.levels.symbols)} · 注解 ${coverageLevelLabel(coverage.levels.annotations)} · 调用链 ${coverageLevelLabel(coverage.levels.call_graph)}`),
+    );
+  }
+  if (annotations.length) {
+    evidence.append(el("span", "", `入口注解 ${annotations.length} 个${bytecodeAnnotations ? ` · 其中字节码 ${bytecodeAnnotations}` : ""}`));
+  }
+  if (stale) evidence.append(badge(`字节码过期 ${stale}`, "amber"));
+  const confidenceCounts = new Map<string, number>();
+  for (const entry of entries) {
+    const key = entry.impact_confidence || "unknown";
+    confidenceCounts.set(key, (confidenceCounts.get(key) || 0) + 1);
+  }
+  if (confidenceCounts.size) {
+    evidence.append(el("span", "", `影响依据：${[...confidenceCounts.entries()].map(([key, count]) => `${key === "symbol" ? "符号" : key === "file" ? "文件" : key === "graph" ? "流程" : key === "module" ? "模块" : "未知"} ${count}`).join(" · ")}`));
+  }
+  if (state.review) {
+    evidence.append(el("span", "", `测试 ${state.review.tests.length} · 风险 ${state.review.risks.length}`));
+  }
+  if (evidence.childElementCount) section.append(evidence);
+
+  if (annotations.length) {
+    const unique = [...new Map(annotations.map((annotation) => [`${annotation.name}|${annotation.from_bytecode ? "bytecode" : "source"}`, annotation])).values()];
+    const details = el("details", "review-performance-annotations");
+    details.append(el("summary", "", `入口注解证据 · ${unique.length} 个（源码/字节码已标注）`));
+    const chips = annotationChips(unique);
+    if (chips) details.append(chips);
+    section.append(details);
+  }
+
+  section.append(el("div", "review-performance-note", "复杂度来自方法体的循环、递归和分配结构，不是实测；本页不展示需要运行才能得到的 CPU/RSS/GC。"));
+  return section;
+}
+
 function renderReviewRiskCompact(report: ReviewReport): HTMLElement {
   const section = el("section", "review-section review-summary-block review-risk-compact");
   const risks = [...reviewCodeRisks(report)].sort((left, right) => {
@@ -7910,6 +8140,7 @@ function renderReview() {
 
   nodes.push(renderReviewConclusion(report));
   nodes.push(renderReviewImpactCompact(report));
+  if (isCommit) nodes.push(renderReviewPerformance());
   nodes.push(renderReviewRiskCompact(report));
   nodes.push(renderReviewAgentCompact(report));
   const limits = renderReviewLimitations(report, true);

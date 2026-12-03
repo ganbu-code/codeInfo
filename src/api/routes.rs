@@ -2435,15 +2435,40 @@ async fn get_dossier(
     let repo = require_repo(&state, repository_id)?;
     let root = repo.path.clone();
     let sha = query.sha.clone();
-    let _refresh = query.refresh.unwrap_or(false);
-    let report = tokio::task::spawn_blocking(move || {
-        let mut report = crate::frontend::commit_review::report(Path::new(&root), &sha)?;
+    let refresh = query.refresh.unwrap_or(false);
+    let cache_sha = crate::frontend::commit_review::resolve_commit(Path::new(&root), &sha)
+        .unwrap_or_else(|_| sha.clone());
+    let cached = if refresh {
+        None
+    } else {
+        crate::core::db::commit_review_cache_get(&state.db.read(), repository_id, &cache_sha)
+            .map_err(ApiError::internal)?
+            .and_then(|raw| {
+                serde_json::from_str::<crate::frontend::review::ReviewReport>(&raw).ok()
+            })
+    };
+    let report = if let Some(report) = cached {
+        report
+    } else {
+        let root = root.clone();
+        let sha = sha.clone();
+        let mut report = tokio::task::spawn_blocking(move || {
+            crate::frontend::commit_review::report(Path::new(&root), &sha)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
         review::append_policy_risks(&mut report);
-        Ok::<_, anyhow::Error>(report)
-    })
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+        let raw = serde_json::to_string(&report).map_err(ApiError::internal)?;
+        crate::core::db::commit_review_cache_put(
+            &state.db.write(),
+            repository_id,
+            &cache_sha,
+            &raw,
+        )
+        .map_err(ApiError::internal)?;
+        report
+    };
     let dossier = tokio::task::spawn_blocking(move || dossier::build(&repo, &report))
         .await
         .map_err(ApiError::internal)?

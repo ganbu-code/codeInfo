@@ -4892,3 +4892,36 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
 .jvm-annotation-source.source { color: #2d6a4f; background: #eaf6ef; }
 .jvm-param-annotations { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }
 .jvm-param-annotations .jvm-annotations { margin-top: 0; }
+
+/* 提交审阅的性能画像：只展示改动方法的静态复杂度与结构指标，不混入未运行的资源数字。 */
+.review-performance-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.review-performance-kpi { min-width: 0; padding: 9px 10px; border: 1px solid #dbe7df; border-radius: 8px; background: #fbfdfb; }
+.review-performance-kpi-label { display: block; color: #6a8175; font-size: 11px; font-weight: 600; }
+.review-performance-kpi-value { display: block; margin-top: 3px; color: #1d4c39; font: 700 18px/1.2 var(--mono); overflow-wrap: anywhere; }
+.review-performance-kpi-value.amber { color: #8a5a16; }
+.review-performance-kpi-hint { display: block; margin-top: 3px; color: #7f9488; font-size: 10px; line-height: 1.4; }
+.review-performance-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 9px; }
+.review-performance-method { min-width: 0; padding: 8px 10px; border: 1px solid #e2eae4; border-radius: 8px; background: #fff; }
+.review-performance-method-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.review-performance-method-name { min-width: 0; color: #28483a; font: 700 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+.review-performance-method-complexity { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.review-performance-method-complexity span { padding: 1px 5px; border: 1px solid #d7e4dc; border-radius: 4px; color: #3b6655; background: #f5faf7; font: 10px/1.5 var(--mono); }
+.review-performance-method-meta { margin-top: 3px; color: #7c9083; font: 10px/1.4 var(--mono); overflow-wrap: anywhere; }
+.review-performance-metrics { margin-top: 5px; color: #53685b; font-size: 11px; line-height: 1.55; }
+.review-performance-more { margin-top: 6px; color: #7c9083; font-size: 11px; }
+.review-performance-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; margin-top: 9px; padding-top: 8px; border-top: 1px dashed #e0e9e2; color: #60766a; font-size: 11px; line-height: 1.5; }
+.review-performance-note { margin-top: 6px; color: #82968a; font-size: 10.5px; line-height: 1.5; }
+.review-performance-hint { padding: 9px 10px; border: 1px dashed #dbe5de; border-radius: 7px; color: #657b6f; font-size: 11px; line-height: 1.55; }
+.review-performance-hint.is-error { border-color: #e3bcb6; color: #8d3b35; }
+.review-performance-hint .btn { margin-left: 8px; }
+@media (max-width: 900px) {
+  .review-performance-kpis { grid-template-columns: 1fr; }
+  .review-performance-methods { grid-template-columns: 1fr; }
+}
+.review-performance-annotations { margin-top: 7px; padding-top: 7px; border-top: 1px dashed #e0e9e2; }
+.review-performance-annotations > summary { color: #60766a; font-size: 11px; cursor: pointer; }
+.review-performance-annotations .jvm-annotations { margin-top: 6px; }
+.review-performance-annotations .jvm-annotation { font-size: 10px; }
+.review-performance-annotations .jvm-annotation-name,
+.review-performance-annotations .jvm-annotation-value,
+.review-performance-annotations .jvm-annotation-source { font-size: 10px; }
