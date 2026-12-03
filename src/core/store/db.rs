@@ -165,6 +165,15 @@ CREATE TABLE IF NOT EXISTS dsh_thoughts(
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS turn_prompts(
+    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL DEFAULT '',
+    turn INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(repository_id, session_id, turn)
+);
+
 CREATE TABLE IF NOT EXISTS agent_sessions(
     id INTEGER PRIMARY KEY,
     repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
@@ -230,6 +239,7 @@ CREATE TABLE IF NOT EXISTS commit_review_file_cache(
 CREATE INDEX IF NOT EXISTS idx_changes_repo ON changes(repository_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_dsh_events_repo ON dsh_events(repository_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_dsh_thoughts_turn ON dsh_thoughts(repository_id, session_id, turn, id);
+CREATE INDEX IF NOT EXISTS idx_turn_prompts_turn ON turn_prompts(repository_id, session_id, turn);
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_repo ON agent_sessions(repository_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_session_files_session ON agent_session_files(session_pk);
 CREATE INDEX IF NOT EXISTS idx_commit_review_cache_repo ON commit_review_cache(repository_id, cached_at DESC);

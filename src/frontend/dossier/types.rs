@@ -18,6 +18,9 @@ pub struct RepositoryRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeRef {
+    /// commit / live / turn
+    #[serde(default)]
+    pub source: String,
     pub sha: String,
     pub short: String,
     pub subject: String,

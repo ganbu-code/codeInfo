@@ -8,10 +8,11 @@ DSH Cordis 插件：把 DSH 的工具操作和每轮工作区文件变化转发�
 |---|---|
 | `tools/pre-execute` | 工具开始：名称、目标路径、简短命令/查询摘要 |
 | `tools/result` | 工具结束：成功/失败 |
+| `session/event` → `user/message` | 用户 prompt：按 session/turn 送给 dossier 的 `why` |
 | `session/event` → `turn/start` / `turn/end` | 轮次边界 |
 | `session/event` → `workspace/changes` | `ctx.workspaceChanges.summary()` 给出的文件变化 |
 
-只发送归一化摘要：不发送文件内容、完整工具输出、配置值或 token。
+只发送归一化摘要和用户 prompt：不发送文件内容、完整工具输出、配置值或 token。prompt 只用于生成变更档案的“为什么”，不会发送到外部服务。
 
 ## 安装
 

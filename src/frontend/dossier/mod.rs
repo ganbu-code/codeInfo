@@ -6,9 +6,11 @@
 
 pub mod complexity;
 pub mod intent;
+pub mod policy;
 pub mod types;
+pub mod visual;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use std::path::Path;
 
 pub use types::{
@@ -20,12 +22,49 @@ use crate::core::model::Repo;
 use crate::frontend::reviews::review::ReviewReport;
 
 pub fn build(repo: &Repo, report: &ReviewReport) -> Result<ChangeDossier> {
-    let commit = report
-        .commit
-        .as_ref()
-        .ok_or_else(|| anyhow!("变更档案需要 commit 审阅报告"))?;
-    let change_intent = intent::from_commit(Path::new(&repo.path), &commit.hash);
-    let performance = complexity::build(Path::new(&repo.path), &commit.hash, &report.files);
+    build_with_prompt(repo, report, None)
+}
+
+pub fn build_with_prompt(
+    repo: &Repo,
+    report: &ReviewReport,
+    prompt: Option<String>,
+) -> Result<ChangeDossier> {
+    let change = change_ref(report);
+    let change_intent = if change.source == "commit" {
+        intent::from_commit(Path::new(&repo.path), &change.sha)
+    } else {
+        let prompt = prompt.unwrap_or_default();
+        let has_body = !prompt.is_empty();
+        let subject = prompt
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| truncate(line.trim(), 120))
+            .filter(|line| !line.is_empty())
+            .unwrap_or_else(|| change.subject.clone());
+        intent::ChangeIntent {
+            subject,
+            source: if prompt.is_empty() {
+                if change.source == "turn" {
+                    "session".to_string()
+                } else {
+                    "live".to_string()
+                }
+            } else {
+                "dsh-prompt".to_string()
+            },
+            body: prompt.clone(),
+            why: prompt,
+            has_body,
+            refs: Vec::new(),
+        }
+    };
+    let policy = policy::Policy::load(Path::new(&repo.path));
+    let performance = complexity::build(
+        Path::new(&repo.path),
+        (change.source == "commit").then_some(change.sha.as_str()),
+        &report.files,
+    );
     let answers = vec![
         goal_answer(&change_intent),
         what_answer(report),
@@ -33,10 +72,10 @@ pub fn build(repo: &Repo, report: &ReviewReport) -> Result<ChangeDossier> {
         why_answer(&change_intent),
         impact_answer(report),
         risk_answer(report),
-        reasonableness_answer(report, &change_intent),
+        reasonableness_answer(report, &change_intent, &policy),
         resources_answer(&performance),
         performance_answer(&performance),
-        visual_answer(),
+        visual_answer(&change, repo.id, &performance),
     ];
     Ok(ChangeDossier {
         schema_version: 1,
@@ -44,14 +83,36 @@ pub fn build(repo: &Repo, report: &ReviewReport) -> Result<ChangeDossier> {
             id: repo.id,
             name: repo.name.clone(),
         },
-        change: ChangeRef {
-            sha: commit.hash.clone(),
-            short: commit.short.clone(),
-            subject: commit.subject.clone(),
-        },
+        change,
         answers,
         performance,
     })
+}
+
+fn change_ref(report: &ReviewReport) -> ChangeRef {
+    if let Some(commit) = &report.commit {
+        return ChangeRef {
+            source: "commit".to_string(),
+            sha: commit.hash.clone(),
+            short: commit.short.clone(),
+            subject: commit.subject.clone(),
+        };
+    }
+    if let Some(session) = &report.session {
+        let turn = session.turn;
+        return ChangeRef {
+            source: "turn".to_string(),
+            sha: format!("{}#{}", session.session_id, turn),
+            short: format!("T{turn}"),
+            subject: format!("DSH 第 {turn} 轮变更"),
+        };
+    }
+    ChangeRef {
+        source: "live".to_string(),
+        sha: "live".to_string(),
+        short: "LIVE".to_string(),
+        subject: "实时工作区变更".to_string(),
+    }
 }
 
 fn answer(id: &str, status: &str, text: String) -> DossierAnswer {
@@ -85,9 +146,17 @@ fn goal_answer(intent: &intent::ChangeIntent) -> DossierAnswer {
         "goal",
         status,
         if intent.subject.is_empty() {
-            "没有读到提交标题，无法确定本次变更目标。".to_string()
-        } else {
+            "没有读到变更标题，无法确定本次变更目标。".to_string()
+        } else if intent.source == "dsh-prompt" {
+            format!("目标（来自 DSH 用户 prompt）：{}", intent.subject)
+        } else if intent.source == "commit" {
             format!("目标（来自提交标题）：{}", intent.subject)
+        } else {
+            format!(
+                "目标（来自{}）：{}",
+                intent_source_label(&intent.source),
+                intent.subject
+            )
         },
     );
     if !intent.why.is_empty() {
@@ -199,7 +268,14 @@ fn how_answer(report: &ReviewReport) -> DossierAnswer {
 
 fn why_answer(intent: &intent::ChangeIntent) -> DossierAnswer {
     let (status, text) = if !intent.why.is_empty() {
-        ("answered", format!("提交说明写明的理由：{}", intent.why))
+        (
+            "answered",
+            if intent.source == "dsh-prompt" {
+                format!("DSH 用户 prompt 写明的目标：{}", intent.why)
+            } else {
+                format!("提交说明写明的理由：{}", intent.why)
+            },
+        )
     } else if intent.has_body {
         (
             "partial",
@@ -214,15 +290,43 @@ fn why_answer(intent: &intent::ChangeIntent) -> DossierAnswer {
     };
     let mut out = answer("why", status, text);
     if intent.has_body {
-        out.items
-            .push(format!("提交正文：{}", truncate(&intent.body, 500)));
+        out.items.push(format!(
+            "{}：{}",
+            if intent.source == "dsh-prompt" {
+                "DSH prompt"
+            } else {
+                "提交正文"
+            },
+            truncate(&intent.body, 500)
+        ));
     }
     if !intent.refs.is_empty() {
         out.items.push(format!("引用：{}", intent.refs.join(", ")));
     }
-    out.evidence
-        .push(evidence("commit", "", 0, "git show -s --format=%B"));
+    out.evidence.push(evidence(
+        if intent.source == "dsh-prompt" {
+            "prompt"
+        } else {
+            "commit"
+        },
+        "",
+        0,
+        if intent.source == "dsh-prompt" {
+            "turn_prompts · DSH UserPromptSubmit"
+        } else {
+            "git show -s --format=%B"
+        },
+    ));
     out
+}
+
+fn intent_source_label(source: &str) -> &str {
+    match source {
+        "dsh-prompt" => "DSH 用户 prompt",
+        "session" => "DSH 轮次",
+        "live" => "实时工作区",
+        _ => "提交",
+    }
 }
 
 fn impact_answer(report: &ReviewReport) -> DossierAnswer {
@@ -337,7 +441,11 @@ fn risk_answer(report: &ReviewReport) -> DossierAnswer {
     out
 }
 
-fn reasonableness_answer(report: &ReviewReport, intent: &intent::ChangeIntent) -> DossierAnswer {
+fn reasonableness_answer(
+    report: &ReviewReport,
+    intent: &intent::ChangeIntent,
+    policy: &policy::Policy,
+) -> DossierAnswer {
     let high = report
         .risks
         .iter()
@@ -353,33 +461,54 @@ fn reasonableness_answer(report: &ReviewReport, intent: &intent::ChangeIntent) -
         .tests
         .iter()
         .any(|test| test.result == "command_failed");
-    let coverage_ok = report.impact_coverage == "complete";
     let has_intent = !intent.why.is_empty();
-    let (decision, reason) = if report.files.is_empty() {
-        ("UNKNOWN", "没有文件差异，无法判定。")
-    } else if failed {
-        ("FAIL", "相关测试命令失败。")
-    } else if high > 0 && tests == 0 {
-        ("FAIL", "存在高风险且没有可关联测试。")
-    } else if high > 0 || medium > 0 || tests == 0 || !coverage_ok || !has_intent {
-        ("WARN", "至少一项证据缺失或存在中/高风险；需要人工复核。")
-    } else {
-        ("PASS", "有意图、有测试、无高风险且覆盖完整。")
-    };
+    let decision = policy::decide(
+        policy,
+        policy::Facts {
+            has_files: !report.files.is_empty(),
+            has_intent,
+            tests,
+            failed_tests: failed,
+            high_risks: high,
+            medium_risks: medium,
+            coverage_complete: report.impact_coverage == "complete",
+        },
+    );
     let mut out = answer(
         "reasonableness",
-        if decision == "UNKNOWN" {
+        if decision.decision == "UNKNOWN" {
             "unknown"
         } else {
             "answered"
         },
-        format!("当前策略下的可合并性：{decision}。{reason}"),
+        format!(
+            "当前策略下的可合并性：{}。{}",
+            decision.decision,
+            if decision.reasons.is_empty() {
+                "所有配置规则通过。".to_string()
+            } else {
+                decision.reasons.join("；")
+            }
+        ),
     );
+    out.items.push(format!("策略：{}", policy.summary()));
+    if !policy.load_error.is_empty() {
+        out.items
+            .push(format!("策略加载提示：{}", policy.load_error));
+    }
+    for (id, ok, detail) in &decision.rules {
+        out.items
+            .push(format!("{} {} · {}", check(*ok), id, detail));
+    }
     out.items.push(format!(
         "{} 意图：{}",
         check(has_intent),
         if has_intent {
-            "有明确 Why"
+            if intent.source == "dsh-prompt" {
+                "有 DSH prompt 目标"
+            } else {
+                "有明确 Why"
+            }
         } else {
             "缺 Why/issue/DSH 目标"
         }
@@ -398,12 +527,18 @@ fn reasonableness_answer(report: &ReviewReport, intent: &intent::ChangeIntent) -
     ));
     out.items.push(format!(
         "{} 影响覆盖：{}",
-        check(coverage_ok),
+        check(report.impact_coverage == "complete"),
         if report.impact_coverage.is_empty() {
             "unknown"
         } else {
             &report.impact_coverage
         }
+    ));
+    out.evidence.push(evidence(
+        "policy",
+        ".codeinfo/policy.json",
+        0,
+        policy.summary(),
     ));
     out.evidence.push(evidence(
         "coverage",
@@ -506,12 +641,34 @@ fn performance_answer(performance: &PerformanceProfile) -> DossierAnswer {
     out
 }
 
-fn visual_answer() -> DossierAnswer {
-    answer(
+fn visual_answer(
+    change: &ChangeRef,
+    repository_id: i64,
+    performance: &PerformanceProfile,
+) -> DossierAnswer {
+    let query = match change.source.as_str() {
+        "commit" => format!("sha={}", change.sha),
+        "turn" => change
+            .sha
+            .rsplit_once('#')
+            .map(|(session, turn)| format!("session_id={session}&turn={turn}"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let url = format!("/api/repositories/{repository_id}/dossier/report?{query}");
+    let status = if performance.methods.is_empty() {
+        "partial"
+    } else {
+        "answered"
+    };
+    let mut out = answer(
         "visual",
-        "unknown",
-        "当前返回结构化 JSON；HTML/SVG 图文报告渲染尚未接入本轮。".to_string(),
-    )
+        status,
+        "已生成自包含 HTML 图文报告：文件、改动方法、入口、风险和测试用内联 SVG 排版；不加载外部资源，也不包含未测量的运行资源。".to_string(),
+    );
+    out.items.push(format!("图文报告：{url}"));
+    out.evidence.push(evidence("html", "", 0, url));
+    out
 }
 
 fn truncate(value: &str, limit: usize) -> String {

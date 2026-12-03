@@ -176,6 +176,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/repositories/{id}/dossier", get(get_dossier))
         .route(
+            "/api/repositories/{id}/dossier/summaries",
+            get(get_dossier_summaries),
+        )
+        .route(
+            "/api/repositories/{id}/dossier/report",
+            get(get_dossier_report),
+        )
+        .route(
             "/api/repositories/{id}/reviews/commit/file",
             get(get_commit_review_file),
         )
@@ -1962,6 +1970,29 @@ async fn ingest_dsh_event(
         .map_err(ApiError::internal)?
     };
 
+    if input.event_type == "prompt" {
+        let text = clip_text(&input.text, 20_000);
+        if !text.is_empty() {
+            let conn = state.db.write();
+            dsh::insert_prompt(&conn, repo.id, &session_id, turn, &text)
+                .map_err(ApiError::internal)?;
+            drop(conn);
+            let mut payload = serde_json::Map::new();
+            payload.insert(
+                "event".to_string(),
+                json!({
+                    "repository_id": repo.id,
+                    "session_id": session_id,
+                    "turn": turn,
+                    "kind": "prompt",
+                    "created_at": "",
+                }),
+            );
+            state.events.emit("dsh_event", repo.id, payload);
+        }
+        return Ok(Json(DshIngestResponse { inserted: 0 }));
+    }
+
     if input.event_type == "reasoning" {
         let text = clip_text(&input.text, 20_000);
         if !text.is_empty() {
@@ -2389,7 +2420,12 @@ struct CommitReviewQuery {
 
 #[derive(Debug, Deserialize)]
 struct DossierQuery {
-    sha: String,
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    turn: Option<i64>,
     #[serde(default)]
     refresh: Option<bool>,
 }
@@ -2502,53 +2538,215 @@ struct CommitReviewFileQuery {
     refresh: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+struct DossierSummariesQuery {
+    shas: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DossierSummary {
+    sha: String,
+    short: String,
+    subject: String,
+    cached: bool,
+    time_complexity: String,
+    space_complexity: String,
+    confidence: String,
+    changed_methods: usize,
+    high_risks: usize,
+    medium_risks: usize,
+    tests: usize,
+    coverage: String,
+}
+
+async fn get_dossier_summaries(
+    State(state): State<AppState>,
+    AxumPath(repository_id): AxumPath<i64>,
+    Query(query): Query<DossierSummariesQuery>,
+) -> Result<Json<Vec<DossierSummary>>, ApiError> {
+    let repo = require_repo(&state, repository_id)?;
+    let mut shas = Vec::new();
+    for sha in query
+        .shas
+        .split(',')
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty())
+    {
+        if !shas.iter().any(|item| item == sha) {
+            shas.push(sha.to_string());
+        }
+        if shas.len() >= 40 {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for sha in shas {
+        let cache_sha = crate::frontend::commit_review::resolve_commit(Path::new(&repo.path), &sha)
+            .unwrap_or_else(|_| sha.clone());
+        let report =
+            crate::core::db::commit_review_cache_get(&state.db.read(), repository_id, &cache_sha)
+                .map_err(ApiError::internal)?
+                .and_then(|raw| {
+                    serde_json::from_str::<crate::frontend::review::ReviewReport>(&raw).ok()
+                });
+        let Some(report) = report else {
+            out.push(DossierSummary {
+                sha: sha.clone(),
+                short: sha.chars().take(8).collect(),
+                subject: String::new(),
+                cached: false,
+                time_complexity: "unknown".to_string(),
+                space_complexity: "unknown".to_string(),
+                confidence: "unknown".to_string(),
+                changed_methods: 0,
+                high_risks: 0,
+                medium_risks: 0,
+                tests: 0,
+                coverage: "unknown".to_string(),
+            });
+            continue;
+        };
+        let dossier = tokio::task::spawn_blocking({
+            let repo = repo.clone();
+            let report = report.clone();
+            move || dossier::build(&repo, &report)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+        let commit = report.commit.clone().unwrap_or_default();
+        out.push(DossierSummary {
+            sha: cache_sha,
+            short: commit.short.clone(),
+            subject: commit.subject.clone(),
+            cached: true,
+            time_complexity: dossier.performance.aggregate.time_complexity,
+            space_complexity: dossier.performance.aggregate.space_complexity,
+            confidence: dossier.performance.aggregate.confidence,
+            changed_methods: dossier.performance.aggregate.changed_methods,
+            high_risks: report
+                .risks
+                .iter()
+                .filter(|risk| risk.level == "high")
+                .count(),
+            medium_risks: report
+                .risks
+                .iter()
+                .filter(|risk| risk.level == "medium")
+                .count(),
+            tests: report.tests.len(),
+            coverage: report.impact_coverage,
+        });
+    }
+    Ok(Json(out))
+}
+
+async fn resolve_dossier_report(
+    state: &AppState,
+    repo: &Repo,
+    query: DossierQuery,
+) -> Result<(crate::frontend::review::ReviewReport, Option<String>), ApiError> {
+    let root = repo.path.clone();
+    let refresh = query.refresh.unwrap_or(false);
+    let (mut report, cache_sha) = if let Some(sha) = query.sha.clone() {
+        let cache_sha = crate::frontend::commit_review::resolve_commit(Path::new(&root), &sha)
+            .unwrap_or_else(|_| sha.clone());
+        let cached = if refresh {
+            None
+        } else {
+            crate::core::db::commit_review_cache_get(&state.db.read(), repo.id, &cache_sha)
+                .map_err(ApiError::internal)?
+                .and_then(|raw| {
+                    serde_json::from_str::<crate::frontend::review::ReviewReport>(&raw).ok()
+                })
+        };
+        let report = if let Some(report) = cached {
+            report
+        } else {
+            let root = root.clone();
+            let sha = sha.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::frontend::commit_review::report(Path::new(&root), &sha)
+            })
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?
+        };
+        (report, Some(cache_sha))
+    } else if let (Some(session_id), Some(turn)) = (query.session_id.clone(), query.turn) {
+        let db = state.db.clone();
+        let repo_id = repo.id;
+        let report = tokio::task::spawn_blocking(move || {
+            review::report_for_turn(&db, repo_id, &session_id, turn)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("历史轮次审阅快照不存在"))?;
+        (report, None)
+    } else {
+        let repo_for_task = repo.clone();
+        let db = state.db.clone();
+        let repo_id = repo.id;
+        let report = tokio::task::spawn_blocking(move || {
+            let _ = review::refresh_active(&db, &repo_for_task);
+            review::report(&db, repo_id)
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+        (report, None)
+    };
+    review::append_policy_risks(&mut report);
+    if let Some(cache_sha) = cache_sha {
+        let raw = serde_json::to_string(&report).map_err(ApiError::internal)?;
+        crate::core::db::commit_review_cache_put(&state.db.write(), repo.id, &cache_sha, &raw)
+            .map_err(ApiError::internal)?;
+    }
+    let prompt = if report.commit.is_none() {
+        let conn = state.db.read();
+        report.session.as_ref().and_then(|session| {
+            dsh::session_prompt(&conn, repo.id, &session.session_id, session.turn)
+                .ok()
+                .flatten()
+        })
+    } else {
+        None
+    };
+    Ok((report, prompt))
+}
+
 async fn get_dossier(
     State(state): State<AppState>,
     AxumPath(repository_id): AxumPath<i64>,
     Query(query): Query<DossierQuery>,
 ) -> Result<Json<dossier::ChangeDossier>, ApiError> {
     let repo = require_repo(&state, repository_id)?;
-    let root = repo.path.clone();
-    let sha = query.sha.clone();
-    let refresh = query.refresh.unwrap_or(false);
-    let cache_sha = crate::frontend::commit_review::resolve_commit(Path::new(&root), &sha)
-        .unwrap_or_else(|_| sha.clone());
-    let cached = if refresh {
-        None
-    } else {
-        crate::core::db::commit_review_cache_get(&state.db.read(), repository_id, &cache_sha)
+    let (report, prompt) = resolve_dossier_report(&state, &repo, query).await?;
+    let dossier =
+        tokio::task::spawn_blocking(move || dossier::build_with_prompt(&repo, &report, prompt))
+            .await
             .map_err(ApiError::internal)?
-            .and_then(|raw| {
-                serde_json::from_str::<crate::frontend::review::ReviewReport>(&raw).ok()
-            })
-    };
-    let report = if let Some(report) = cached {
-        report
-    } else {
-        let root = root.clone();
-        let sha = sha.clone();
-        let mut report = tokio::task::spawn_blocking(move || {
-            crate::frontend::commit_review::report(Path::new(&root), &sha)
-        })
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
-        review::append_policy_risks(&mut report);
-        let raw = serde_json::to_string(&report).map_err(ApiError::internal)?;
-        crate::core::db::commit_review_cache_put(
-            &state.db.write(),
-            repository_id,
-            &cache_sha,
-            &raw,
-        )
-        .map_err(ApiError::internal)?;
-        report
-    };
-    let dossier = tokio::task::spawn_blocking(move || dossier::build(&repo, &report))
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)?;
+            .map_err(ApiError::internal)?;
     Ok(Json(dossier))
+}
+
+async fn get_dossier_report(
+    State(state): State<AppState>,
+    AxumPath(repository_id): AxumPath<i64>,
+    Query(query): Query<DossierQuery>,
+) -> Result<Html<String>, ApiError> {
+    let repo = require_repo(&state, repository_id)?;
+    let (report, prompt) = resolve_dossier_report(&state, &repo, query).await?;
+    let report_for_render = report.clone();
+    let repo_for_task = repo.clone();
+    let dossier = tokio::task::spawn_blocking(move || {
+        dossier::build_with_prompt(&repo_for_task, &report, prompt)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
+    Ok(Html(dossier::visual::render(&dossier, &report_for_render)))
 }
 
 async fn get_commit_review_file(

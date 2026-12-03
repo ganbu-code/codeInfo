@@ -161,6 +161,27 @@ export function apply(ctx, config = {}) {
       });
       return;
     }
+    if (event.type === "user/message") {
+      const sourceKind = String(event.data?.source?.kind || "");
+      if (sourceKind === "agent-instructions" || sourceKind === "system-reminder") return;
+      const content = Array.isArray(event.data?.message?.content)
+        ? event.data.message.content
+        : [];
+      const prompt = longText(content
+        .map((block) => typeof block === "string" ? block : block?.text || "")
+        .filter(Boolean)
+        .join("\n"));
+      if (!prompt.trim()) return;
+      enqueue({
+        type: "prompt",
+        session_id: sessionId(session),
+        cwd: cwdOf(session),
+        turn: Number(event.data?.turn || turnOf(session)),
+        text: prompt,
+        summary: text(prompt, 240),
+      });
+      return;
+    }
     if (event.type === "assistant/message") {
       const content = Array.isArray(event.data?.message?.content)
         ? event.data.message.content

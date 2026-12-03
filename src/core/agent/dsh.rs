@@ -76,6 +76,40 @@ pub fn session_thoughts(
     Ok(out)
 }
 
+pub fn insert_prompt(
+    conn: &Connection,
+    repository_id: i64,
+    session_id: &str,
+    turn: i64,
+    text: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO turn_prompts(repository_id,session_id,turn,text)
+         VALUES(?1,?2,?3,?4)
+         ON CONFLICT(repository_id,session_id,turn) DO UPDATE SET
+           text=excluded.text,
+           created_at=CURRENT_TIMESTAMP",
+        params![repository_id, session_id, turn, text],
+    )?;
+    Ok(())
+}
+
+pub fn session_prompt(
+    conn: &Connection,
+    repository_id: i64,
+    session_id: &str,
+    turn: i64,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT text FROM turn_prompts
+             WHERE repository_id=?1 AND session_id=?2 AND turn=?3",
+            params![repository_id, session_id, turn],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub fn insert(conn: &Connection, event: &NewDshEvent<'_>) -> Result<DshEvent> {
     conn.execute(
         "INSERT INTO dsh_events(repository_id,session_id,turn,kind,tool,path,added,deleted,summary)
@@ -237,6 +271,14 @@ mod tests {
                 kind TEXT NOT NULL DEFAULT 'reasoning',
                 text TEXT NOT NULL,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE turn_prompts(
+                repository_id INTEGER NOT NULL,
+                session_id TEXT NOT NULL DEFAULT '',
+                turn INTEGER NOT NULL DEFAULT 0,
+                text TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(repository_id, session_id, turn)
             );",
         )
         .unwrap();
@@ -354,5 +396,16 @@ mod tests {
         assert_eq!(status.repositories[0].name, "demo");
         assert_eq!(status.repositories[0].events, 1);
         assert!(status.repositories[0].last_event_at.is_some());
+    }
+    #[test]
+    fn stores_latest_prompt_per_turn() {
+        let conn = conn();
+        insert_prompt(&conn, 1, "s1", 2, "第一次目标").unwrap();
+        insert_prompt(&conn, 1, "s1", 2, "更新后的目标").unwrap();
+        assert_eq!(
+            session_prompt(&conn, 1, "s1", 2).unwrap().as_deref(),
+            Some("更新后的目标")
+        );
+        assert!(session_prompt(&conn, 1, "s1", 3).unwrap().is_none());
     }
 }

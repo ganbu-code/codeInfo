@@ -64,7 +64,9 @@
 | `GET` | `/api/repositories/{id}/review` | 最近一次冻结报告 |
 | `GET` | `/api/repositories/{id}/review/file?path=...` | 单文件前后文本与 diff |
 | `GET` | `/api/repositories/{id}/reviews/commit?sha=<hash>` | 指定提交的 diff、父/目标流程对比、风险和受影响入口 |
-| `GET` | `/api/repositories/{id}/dossier?sha=<hash>` | 10 问变更档案：目标、改动、原因、影响、风险、合理性、静态复杂度；未运行项显式标 `not_measured` |
+| `GET` | `/api/repositories/{id}/dossier` | 10 问变更档案；`?sha=` 为提交，`?session_id=&turn=` 为历史轮次，不传为实时工作区；未运行项显式标 `not_measured` |
+| `GET` | `/api/repositories/{id}/dossier/summaries?shas=a,b` | 批量提交性能摘要；只读已有 review 缓存，未缓存返回 `cached=false` |
+| `GET` | `/api/repositories/{id}/dossier/report` | 自包含 HTML + 内联 SVG 图文报告；参数同 dossier |
 | `GET` | `/api/repositories/{id}/reviews/commit/file?sha=<hash>&path=...` | 指定提交的单文件前后文本与 diff |
 | `GET` | `/api/repositories/{id}/reviews/turn?session_id=...&turn=...` | 指定 DSH 回合冻结的完整报告 |
 | `GET` | `/api/repositories/{id}/reviews/turn/file?session_id=...&turn=...&path=...` | 指定回合冻结的单文件 patch |

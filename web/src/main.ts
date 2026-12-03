@@ -1212,11 +1212,35 @@ interface DossierPerformanceProfile {
   };
 }
 
+interface DossierAnswer {
+  id: string;
+  status: string;
+  text: string;
+  items: string[];
+  evidence: { kind: string; path: string; line: number; detail: string }[];
+}
+
 interface ChangeDossier {
   schema_version: number;
   repository: { id: number; name: string };
-  change: { sha: string; short: string; subject: string };
+  change: { source: string; sha: string; short: string; subject: string };
+  answers: DossierAnswer[];
   performance: DossierPerformanceProfile;
+}
+
+interface DossierSummary {
+  sha: string;
+  short: string;
+  subject: string;
+  cached: boolean;
+  time_complexity: string;
+  space_complexity: string;
+  confidence: string;
+  changed_methods: number;
+  high_risks: number;
+  medium_risks: number;
+  tests: number;
+  coverage: string;
 }
 
 interface JvmModelStats {
@@ -1309,6 +1333,8 @@ interface AppState {
   gitBranchFilter: string[] | null;
   branchFilterKey: string;
   commitDetail: string | null;
+  commitSummaries: Record<string, DossierSummary>;
+  commitSummariesRepo: number | null;
   brief: Brief | null;
   catalog: FeatureCatalog | null;
   catalogDetail: FeatureDetail | null;
@@ -1334,6 +1360,7 @@ interface AppState {
   reviewDossier: ChangeDossier | null;
   reviewDossierLoading: boolean;
   reviewDossierError: string;
+  reviewDossierKey: string;
   analyzerMetrics: AnalyzerMetrics | null;
   analyzerMetricsLoading: boolean;
   analyzerMetricsError: string;
@@ -1350,6 +1377,7 @@ interface AppState {
   reviewRelatedEntries: string[];
   reviewDockWidth: number | null;
   reviewActivePath: string | null;
+  reviewTargetLine: number | null;
   reviewOpenEntry: string | null;
   reviewGraphMode: "changes" | "full";
   reviewGraphFlowId: string | null;
@@ -1413,6 +1441,8 @@ const state: AppState = {
   gitBranchFilter: null,
   branchFilterKey: "",
   commitDetail: null,
+  commitSummaries: {},
+  commitSummariesRepo: null,
   brief: null,
   catalog: null,
   catalogDetail: null,
@@ -1438,6 +1468,7 @@ const state: AppState = {
   reviewDossier: null,
   reviewDossierLoading: false,
   reviewDossierError: "",
+  reviewDossierKey: "",
   analyzerMetrics: null,
   analyzerMetricsLoading: false,
   analyzerMetricsError: "",
@@ -1454,6 +1485,7 @@ const state: AppState = {
   reviewRelatedEntries: [],
   reviewDockWidth: null,
   reviewActivePath: null,
+  reviewTargetLine: null,
   reviewOpenEntry: null,
   reviewGraphMode: "changes",
   reviewGraphFlowId: null,
@@ -1805,6 +1837,9 @@ async function openRepo(id: number) {
   state.reviewDossier = null;
   state.reviewDossierLoading = false;
   state.reviewDossierError = "";
+  state.reviewDossierKey = "";
+  state.commitSummaries = {};
+  state.commitSummariesRepo = null;
   state.analyzerMetrics = null;
   state.analyzerMetricsLoading = false;
   state.analyzerMetricsError = "";
@@ -6367,6 +6402,11 @@ async function loadReview(light = false) {
     renderReview();
     renderReviewImpactSummary();
     renderDshFeed();
+    const key = reviewDossierKey(report);
+    if (key !== state.reviewDossierKey) {
+      state.reviewDossierKey = key;
+      void loadReviewDossier(repoId, "live");
+    }
   } catch (error) {
     if (state.activeRepoId !== repoId || state.reviewSource !== "live" || seq !== state.reviewSeq) return;
     state.reviewImpactPending = false;
@@ -6405,6 +6445,8 @@ async function loadReviewTurn(
     renderReview();
     renderReviewImpactSummary();
     renderDshFeed();
+    state.reviewDossierKey = reviewDossierKey(report);
+    void loadReviewDossier(repoId, "turn");
     const target = initialPath || report.files[0]?.path;
     if (target) openReviewFile(target);
   } catch (error: any) {
@@ -6438,6 +6480,10 @@ async function openReviewTurn(turn: DshTurn, initialPath: string | null = null) 
   state.reviewCommitError = "";
   state.reviewTurnError = "";
   state.reviewImpactPending = false;
+  state.reviewDossier = null;
+  state.reviewDossierLoading = false;
+  state.reviewDossierError = "";
+  state.reviewDossierKey = "";
   state.review = null;
   state.reviewDetail = null;
   state.reviewPanes = [];
@@ -6469,7 +6515,8 @@ function renderCommitOptions() {
     const option = document.createElement("option");
     option.value = commit.hash;
     const date = commit.time ? commit.time.slice(0, 10) : "";
-    option.textContent = `${commit.short} · ${commit.subject}${date ? ` · ${date}` : ""}`;
+    const summary = commitSummary(commit.hash);
+    option.textContent = `${commit.short} · ${commit.subject}${date ? ` · ${date}` : ""}${summary?.cached ? ` · ${summary.time_complexity}` : ""}`;
     option.title = commit.subject;
     option.selected = commit.hash === selected;
     select.append(option);
@@ -6511,9 +6558,10 @@ async function loadCommitReview(sha?: string, force = false) {
     if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
     state.review = report;
     state.reviewCommitLoading = false;
+    state.reviewDossierKey = reviewDossierKey(report);
     renderReview();
     renderReviewImpactSummary();
-    void loadCommitDossier(repoId, commit, seq);
+    void loadReviewDossier(repoId, "commit");
   } catch (error: any) {
     if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
     state.reviewCommitLoading = false;
@@ -6523,25 +6571,59 @@ async function loadCommitReview(sha?: string, force = false) {
   }
 }
 
-async function loadCommitDossier(repoId: number, sha: string, seq: number) {
+function reviewDossierKey(report: ReviewReport): string {
+  return report.files.map((file) => `${file.path}:${file.added}:${file.deleted}`).join("|");
+}
+
+async function loadReviewDossier(repoId: number, source: ReviewSource) {
+  const commitSha = source === "commit" ? state.reviewCommitSha : "";
+  const turnSession = source === "turn" ? state.reviewTurnSessionId : "";
+  const turnNumber = source === "turn" ? state.reviewTurnNumber : null;
   state.reviewDossier = null;
   state.reviewDossierLoading = true;
   state.reviewDossierError = "";
   renderReview();
   try {
-    const query = new URLSearchParams({ sha });
+    const query = new URLSearchParams();
+    if (source === "commit") {
+      if (!commitSha) throw new Error("没有选中的提交");
+      query.set("sha", commitSha);
+    } else if (source === "turn") {
+      if (!turnSession || turnNumber === null) throw new Error("没有选中的历史轮次");
+      query.set("session_id", turnSession);
+      query.set("turn", String(turnNumber));
+    }
     const dossier = await api<ChangeDossier>(`/api/repositories/${repoId}/dossier?${query}`);
-    if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
+    if (state.activeRepoId !== repoId || state.reviewSource !== source) return;
+    if (source === "commit" && state.reviewCommitSha !== commitSha) return;
+    if (source === "turn" && (state.reviewTurnSessionId !== turnSession || state.reviewTurnNumber !== turnNumber)) return;
     state.reviewDossier = dossier;
   } catch (error: any) {
-    if (state.activeRepoId !== repoId || state.reviewSource !== "commit" || seq !== state.reviewCommitSeq) return;
+    if (state.activeRepoId !== repoId || state.reviewSource !== source) return;
     state.reviewDossierError = error?.message || "性能画像加载失败";
   } finally {
-    if (state.activeRepoId === repoId && state.reviewSource === "commit" && seq === state.reviewCommitSeq) {
+    if (state.activeRepoId === repoId && state.reviewSource === source) {
+      if (source === "commit" && state.reviewCommitSha !== commitSha) return;
+      if (source === "turn" && (state.reviewTurnSessionId !== turnSession || state.reviewTurnNumber !== turnNumber)) return;
       state.reviewDossierLoading = false;
       renderReview();
     }
   }
+}
+
+function dossierReportUrl(): string | null {
+  const repoId = state.activeRepoId;
+  if (!repoId) return null;
+  const params = new URLSearchParams();
+  if (state.reviewSource === "commit") {
+    if (!state.reviewCommitSha) return null;
+    params.set("sha", state.reviewCommitSha);
+  } else if (state.reviewSource === "turn") {
+    if (!state.reviewTurnSessionId || state.reviewTurnNumber === null) return null;
+    params.set("session_id", state.reviewTurnSessionId);
+    params.set("turn", String(state.reviewTurnNumber));
+  }
+  return `/api/repositories/${repoId}/dossier/report?${params}`;
 }
 
 function setReviewTabs(source: ReviewSource) {
@@ -6562,6 +6644,9 @@ async function setReviewSource(source: ReviewSource) {
   state.reviewCommitError = "";
   state.reviewTurnError = "";
   state.reviewImpactPending = false;
+  state.reviewDossier = null;
+  state.reviewDossierLoading = false;
+  state.reviewDossierError = "";
   state.review = null;
   state.reviewDetail = null;
   state.reviewPanes = [];
@@ -7561,6 +7646,16 @@ function renderReviewPerformance(): HTMLElement {
         ? badge("静态推断", aggregate.confidence === "low" ? "amber" : "blue")
         : badge("无方法", "amber");
   head.append(el("div", "review-section-title", "性能画像"), status, el("span", "review-section-note", "仅改动范围 · 非运行测量"));
+  if (state.reviewDossier && !state.reviewDossierLoading) {
+    const reportButton = el("button", "btn btn-compact review-performance-report", "图文报告");
+    reportButton.type = "button";
+    reportButton.title = "打开自包含 HTML + SVG 报告";
+    reportButton.onclick = () => {
+      const url = dossierReportUrl();
+      if (url) window.open(url, "_blank", "noopener");
+    };
+    head.append(reportButton);
+  }
   section.append(head);
 
   if (state.reviewDossierLoading) {
@@ -7573,15 +7668,14 @@ function renderReviewPerformance(): HTMLElement {
     retry.type = "button";
     retry.onclick = () => {
       const repoId = state.activeRepoId;
-      const sha = state.reviewCommitSha;
-      if (repoId && sha) void loadCommitDossier(repoId, sha, state.reviewCommitSeq);
+      if (repoId) void loadReviewDossier(repoId, state.reviewSource);
     };
     row.append(retry);
     section.append(row);
     return section;
   }
   if (!performance || !aggregate || !aggregate.changed_methods) {
-    section.append(el("div", "review-performance-hint", "这个提交没有映射到可分析的改动方法；无法给出复杂度。需要 hunk → 方法映射成功。"));
+    section.append(el("div", "review-performance-hint", "当前审阅没有映射到可分析的改动方法；无法给出复杂度。需要 hunk → 方法映射成功。"));
     return section;
   }
 
@@ -7602,7 +7696,18 @@ function renderReviewPerformance(): HTMLElement {
 
   const methods = el("div", "review-performance-methods");
   for (const method of performance.methods.slice(0, 3)) {
-    const row = el("div", "review-performance-method");
+    const row = el("div", "review-performance-method is-clickable");
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.title = `在 diff 中定位 ${method.file}:${method.start_line}`;
+    const openMethod = () => openReviewFile(method.file, method.start_line);
+    row.onclick = openMethod;
+    row.onkeydown = (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openMethod();
+      }
+    };
     const top = el("div", "review-performance-method-head");
     const change = method.change === "added" ? "新增" : method.change === "removed" ? "删除" : "修改";
     top.append(el("b", "review-performance-method-name", method.name), badge(change, method.change === "removed" ? "amber" : ""));
@@ -7625,6 +7730,7 @@ function renderReviewPerformance(): HTMLElement {
       metrics.recursive_calls ? `递归 ${metrics.recursive_calls}` : "",
     ].filter(Boolean).join(" · ")));
     row.title = [...method.time.basis || [], ...method.space.basis || []].join("；") || "结构推断";
+    row.append(el("div", "review-performance-method-link", "点击定位 diff / 行号"));
     methods.append(row);
   }
   section.append(methods);
@@ -7666,6 +7772,29 @@ function renderReviewPerformance(): HTMLElement {
     details.append(el("summary", "", `入口注解证据 · ${unique.length} 个（源码/字节码已标注）`));
     const chips = annotationChips(unique);
     if (chips) details.append(chips);
+    section.append(details);
+  }
+
+  const answers = state.reviewDossier?.answers || [];
+  const why = answers.find((answer) => answer.id === "why");
+  const reason = answers.find((answer) => answer.id === "reasonableness");
+  if (why || reason) {
+    const decision = reason?.text.match(/可合并性：(PASS|WARN|FAIL|UNKNOWN)/)?.[1];
+    if (decision) evidence.append(badge(`合理性 ${decision}`, decision === "FAIL" ? "red" : decision === "WARN" ? "amber" : "blue"));
+    if (why) evidence.append(el("span", "", `意图来源 ${why.status === "answered" ? "已确认" : why.status === "partial" ? "部分" : "未知"}`));
+  }
+  if (why || reason) {
+    const details = el("details", "review-performance-annotations");
+    details.append(el("summary", "", `意图与合理性证据 · ${why?.status || "unknown"} / ${reason?.status || "unknown"}`));
+    for (const answer of [why, reason].filter(Boolean) as DossierAnswer[]) {
+      details.append(el("div", "review-performance-answer-title", `${answer.id} · ${answer.status}`));
+      details.append(el("div", "review-performance-answer-text", answer.text));
+      if (answer.items.length) {
+        const list = el("ul", "review-performance-answer-items");
+        for (const item of answer.items.slice(0, 12)) list.append(el("li", "", item));
+        details.append(list);
+      }
+    }
     section.append(details);
   }
 
@@ -8284,7 +8413,7 @@ function renderReview() {
 
   nodes.push(renderReviewConclusion(report));
   nodes.push(renderReviewImpactCompact(report));
-  if (isCommit) nodes.push(renderReviewPerformance());
+  nodes.push(renderReviewPerformance());
   nodes.push(renderReviewRiskCompact(report));
   nodes.push(renderReviewAgentCompact(report));
   const limits = renderReviewLimitations(report, true);
@@ -10165,6 +10294,25 @@ function bindDiffFlowSplitter() {
   });
 }
 
+function focusReviewDiffLine() {
+  const line = state.reviewTargetLine;
+  const paneKey = state.reviewActivePane;
+  if (!line || !paneKey) return;
+  requestAnimationFrame(() => {
+    const article = [...document.querySelectorAll<HTMLElement>(".diff-pane")]
+      .find((node) => node.dataset.paneKey === paneKey);
+    if (!article || !article.isConnected) return;
+    const rows = [...article.querySelectorAll<HTMLElement>(".review-diff-line")];
+    const target = rows.find((row) => Number(row.dataset.newLine) === line)
+      || rows.find((row) => Number(row.dataset.oldLine) === line);
+    if (!target) return;
+    rows.forEach((row) => row.classList.remove("review-diff-target"));
+    target.classList.add("review-diff-target");
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    state.reviewTargetLine = null;
+  });
+}
+
 function renderReviewDiff() {
   const workspace = $("#diff-workspace");
   const grid = $("#diff-workspace-grid");
@@ -10236,6 +10384,7 @@ function renderReviewDiff() {
   const title = $("#diff-workspace-title");
   const meta = $("#diff-workspace-meta");
   if (title) title.textContent = pane ? pane.path : `${flowEntry!.http_method} ${flowEntry!.route}`;
+  focusReviewDiffLine();
   if (meta) {
     meta.replaceChildren();
     if (pane) {
@@ -10319,6 +10468,7 @@ function openInfoPane(info: DiffInfo, context: string) {
 
 function renderDiffPane(pane: DiffPane, index: number): HTMLElement {
   const article = el("article", `diff-pane${pane.key === state.reviewActivePane ? " active" : ""}`);
+  article.dataset.paneKey = pane.key;
   const head = el("div", "diff-pane-head");
   const heading = el("div", "diff-pane-heading");
   const path = el("b", "diff-pane-path", `${String(index + 1).padStart(2, "0")}  ${pane.path}`);
@@ -10448,6 +10598,8 @@ function reviewPatchElement(patch: string): HTMLElement {
       newNo = String(newLine++);
     }
     const row = el("span", `review-diff-line review-diff-${tone}`);
+    if (oldNo) row.dataset.oldLine = oldNo;
+    if (newNo) row.dataset.newLine = newNo;
     row.append(
       el("span", "review-diff-no", oldNo),
       el("span", "review-diff-no", newNo),
@@ -12024,9 +12176,10 @@ function reviewFileEndpoint(repoId: number, path: string): string {
   return `/api/repositories/${repoId}/review/file?${query}`;
 }
 
-function openReviewFile(path: string) {
+function openReviewFile(path: string, line = 0) {
   const repoId = state.activeRepoId;
   if (!repoId) return;
+  state.reviewTargetLine = line || null;
   if (state.reviewOpenEntry && !relatedReviewEntryIds(path).includes(state.reviewOpenEntry)) {
     state.reviewOpenEntry = null;
   }
@@ -12040,6 +12193,7 @@ function openReviewFile(path: string) {
   openDiffPane(path, context, null, () =>
     api<ReviewFileDetail>(reviewFileEndpoint(repoId, path)),
   );
+  setTimeout(focusReviewDiffLine, 120);
 }
 
 /* ---------- DSH hooks feed ---------- */
@@ -13971,6 +14125,7 @@ async function loadGitMap() {
     renderTodayCommits();
     updateRepoSwitcher();
     renderMapHeader(state.overview);
+    void loadCommitSummaries(repoId);
   } catch (error: any) {
     if (state.activeRepoId !== repoId) return;
     $("#git-map").replaceChildren(el("div", "error-box", `Git 状态加载失败：${error.message}`));
@@ -13978,6 +14133,51 @@ async function loadGitMap() {
     $("#git-state-badge").textContent = "读取失败";
     $("#git-state-badge").className = "badge red";
   }
+}
+
+async function loadCommitSummaries(repoId: number) {
+  const map = state.gitMap;
+  if (!map) return;
+  const commits = [...map.today, ...map.commits].filter((commit, index, list) =>
+    list.findIndex((item) => item.hash === commit.hash) === index
+  ).slice(0, 40);
+  if (!commits.length) return;
+  try {
+    const query = new URLSearchParams({ shas: commits.map((commit) => commit.hash).join(",") });
+    const summaries = await api<DossierSummary[]>(`/api/repositories/${repoId}/dossier/summaries?${query}`);
+    if (state.activeRepoId !== repoId) return;
+    const next: Record<string, DossierSummary> = {};
+    for (const summary of summaries) next[summary.sha] = summary;
+    state.commitSummaries = next;
+    state.commitSummariesRepo = repoId;
+    renderCommitOptions();
+    renderGitMap();
+    renderTodayCommits();
+  } catch {
+    // 摘要只是列表增强；失败时保留“待分析”，不阻塞提交列表。
+  }
+}
+
+function commitSummary(sha: string): DossierSummary | null {
+  return state.commitSummaries[sha] || null;
+}
+
+function commitSummaryText(summary: DossierSummary | null): string {
+  if (!summary) return "待分析";
+  if (!summary.cached) return "待分析";
+  return `${summary.time_complexity} · ${summary.changed_methods} 方法`;
+}
+
+function appendCommitSummaryBadges(parent: HTMLElement, sha: string) {
+  const summary = commitSummary(sha);
+  if (!summary) return;
+  if (!summary.cached) {
+    parent.append(badge("待分析", "amber"));
+    return;
+  }
+  parent.append(badge(summary.time_complexity, reviewComplexityTone(summary.time_complexity)));
+  if (summary.high_risks) parent.append(badge(`高风险 ${summary.high_risks}`, "red"));
+  else if (summary.medium_risks) parent.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
 }
 
 function gitBranchNames(): string[] {
@@ -14228,6 +14428,7 @@ function renderGitMap() {
         meta.append(el("span", `git-ref ${ref === "HEAD" || ref.endsWith("/" + map.branch) ? "is-current" : ""}`, gitRefLabel(ref)));
       }
     }
+    appendCommitSummaryBadges(meta, commit.hash);
     meta.append(el("span", "git-author", commit.author), el("span", "git-time", fmtTime(commit.time)));
     if (commit.additions || commit.deletions) meta.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
     row.append(main, meta);
@@ -14248,6 +14449,14 @@ function renderGitMap() {
     detail.hidden = !state.commitDetail;
     if (state.commitDetail) renderCommitDetail();
   }
+}
+
+async function openCommitReview(sha: string) {
+  showView("changes");
+  state.reviewSource = "commit";
+  state.reviewCommitSha = sha;
+  setReviewTabs("commit");
+  await loadCommitReview(sha);
 }
 
 function renderCommitDetail() {
@@ -14284,6 +14493,23 @@ function renderCommitDetail() {
     el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`),
   );
   box.append(meta);
+  const summary = commitSummary(commit.hash);
+  const metricRow = el("div", "commit-detail-metrics");
+  if (!summary || !summary.cached) {
+    metricRow.append(badge("性能待分析", "amber"), el("span", "", "选择该提交后生成复杂度与风险摘要"));
+  } else {
+    metricRow.append(
+      badge(summary.time_complexity, reviewComplexityTone(summary.time_complexity)),
+      el("span", "", `${summary.changed_methods} 个改动方法 · ${summary.tests} 个关联测试 · 覆盖 ${summary.coverage}`),
+    );
+    if (summary.high_risks) metricRow.append(badge(`高风险 ${summary.high_risks}`, "red"));
+    if (summary.medium_risks) metricRow.append(badge(`中风险 ${summary.medium_risks}`, "amber"));
+  }
+  const open = el("button", "btn btn-small", "查看完整审阅");
+  open.type = "button";
+  open.onclick = () => void openCommitReview(commit.hash);
+  metricRow.append(open);
+  box.append(metricRow);
   if (!commit.files.length) {
     box.append(el("div", "muted", "没有读取到文件统计；提交可能为空或超出统计范围。"));
     return;
@@ -14326,6 +14552,7 @@ function renderTodayCommits() {
     main.append(el("b", "", commit.subject), el("small", "", `${commit.author} · ${commit.short}`));
     const stats = el("span", "today-commit-stats");
     if (commit.refs.length) stats.append(badge(gitRefLabel(commit.refs[0]), "blue"));
+    appendCommitSummaryBadges(stats, commit.hash);
     stats.append(el("span", "git-changes", `+${fmt(commit.additions)} −${fmt(commit.deletions)}`));
     summary.append(time, main, stats);
     details.append(summary);

@@ -9,13 +9,14 @@ use crate::frontend::reviews::review::{ReviewChangeSymbol, ReviewFile};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use tree_sitter::{Node, Parser};
 
 use super::types::{
     AggregatePerformance, Complexity, DossierEvidence, MethodPerformance, PerformanceProfile,
     RuntimeMeasurement, StaticMetrics,
 };
 
-pub fn build(root: &Path, sha: &str, files: &[ReviewFile]) -> PerformanceProfile {
+pub fn build(root: &Path, sha: Option<&str>, files: &[ReviewFile]) -> PerformanceProfile {
     let mut cache = BTreeMap::<String, Option<String>>::new();
     let mut methods = Vec::new();
     for file in files {
@@ -52,16 +53,18 @@ pub fn build(root: &Path, sha: &str, files: &[ReviewFile]) -> PerformanceProfile
     }
 }
 
-fn read_target_source(root: &Path, sha: &str, path: &str) -> Option<String> {
-    let spec = format!("{sha}:{path}");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["show", &spec])
-        .output()
-        .ok()?;
-    if output.status.success() {
-        return Some(String::from_utf8_lossy(&output.stdout).to_string());
+fn read_target_source(root: &Path, sha: Option<&str>, path: &str) -> Option<String> {
+    if let Some(sha) = sha {
+        let spec = format!("{sha}:{path}");
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["show", &spec])
+            .output()
+            .ok()?;
+        if output.status.success() {
+            return Some(String::from_utf8_lossy(&output.stdout).to_string());
+        }
     }
     std::fs::read_to_string(root.join(path)).ok()
 }
@@ -86,6 +89,32 @@ fn profile_method(
         .rsplit_once('#')
         .map(|(_, method)| method)
         .unwrap_or(symbol.name.as_str());
+    if !file.language.eq_ignore_ascii_case("java") {
+        let reason = format!(
+            "{} 暂未实现 AST 复杂度分析；只对 Java 方法给出推断",
+            if file.language.is_empty() {
+                "该语言"
+            } else {
+                &file.language
+            }
+        );
+        return Some(MethodPerformance {
+            name: symbol.name.clone(),
+            file: file.path.clone(),
+            change: symbol.change.clone(),
+            start_line: symbol.start_line,
+            end_line: symbol.end_line,
+            time: Complexity::unknown(reason.clone()),
+            space: Complexity::unknown(reason),
+            metrics: StaticMetrics::default(),
+            evidence: vec![DossierEvidence {
+                kind: "source".to_string(),
+                path: file.path.clone(),
+                line: symbol.start_line,
+                detail: "非 Java 方法，复杂度标记 unknown".to_string(),
+            }],
+        });
+    }
     let analysis = analyze_source(&code, method_name, symbol.start_line);
     let time = estimate_time(&analysis);
     let space = estimate_space(&analysis);
@@ -127,6 +156,219 @@ struct Analysis {
 }
 
 fn analyze_source(code: &str, method_name: &str, base_line: usize) -> Analysis {
+    if let Some(analysis) = analyze_java_ast(code, method_name, base_line) {
+        return analysis;
+    }
+    let mut analysis = analyze_source_lines(code, method_name, base_line);
+    analysis.evidence.push(DossierEvidence {
+        kind: "source".to_string(),
+        path: String::new(),
+        line: base_line,
+        detail: "Java AST 解析失败，已退回行级扫描；结论置信度降低".to_string(),
+    });
+    analysis
+}
+
+/// 用 tree-sitter Java AST 统计循环、分支、分配、调用和递归。
+/// 行号以传入的 `base_line` 为基准，便于和 diff/源码定位对齐。
+fn analyze_java_ast(code: &str, method_name: &str, base_line: usize) -> Option<Analysis> {
+    let language: tree_sitter::Language = tree_sitter_java::LANGUAGE.into();
+    let attempts = [
+        format!("class __CodeInfoProbe {{\n{code}\n}}"),
+        format!("class __CodeInfoProbe {{ void __probe() {{\n{code}\n}} }}"),
+    ];
+    for wrapped in attempts {
+        let mut parser = Parser::new();
+        if parser.set_language(&language).is_err() {
+            return None;
+        }
+        let Some(tree) = parser.parse(&wrapped, None) else {
+            continue;
+        };
+        let root = tree.root_node();
+        let Some(method) = find_method_node(root) else {
+            continue;
+        };
+        let code_start_row = method.start_position().row;
+        let mut visitor = AstComplexity {
+            source: &wrapped,
+            base_line,
+            code_start_row,
+            method_name,
+            analysis: Analysis::default(),
+        };
+        visitor.walk(method, 0);
+        visitor.analysis.metrics.lines = code.lines().count();
+        return Some(visitor.analysis);
+    }
+    None
+}
+
+fn find_method_node(node: Node) -> Option<Node> {
+    if matches!(
+        node.kind(),
+        "method_declaration" | "constructor_declaration"
+    ) {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if let Some(found) = find_method_node(child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+struct AstComplexity<'a> {
+    source: &'a str,
+    base_line: usize,
+    code_start_row: usize,
+    method_name: &'a str,
+    analysis: Analysis,
+}
+
+impl AstComplexity<'_> {
+    fn line(&self, node: Node) -> usize {
+        self.base_line
+            + node
+                .start_position()
+                .row
+                .saturating_sub(self.code_start_row)
+    }
+
+    fn text(&self, node: Node) -> String {
+        node.utf8_text(self.source.as_bytes())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn walk(&mut self, node: Node, loop_depth: usize) {
+        let kind = node.kind();
+        let mut child_loop_depth = loop_depth;
+        match kind {
+            "for_statement" | "enhanced_for_statement" | "while_statement" | "do_statement" => {
+                self.analysis.metrics.loops += 1;
+                let depth = loop_depth + 1;
+                self.analysis.metrics.max_loop_depth =
+                    self.analysis.metrics.max_loop_depth.max(depth);
+                let text = self.text(node);
+                let compact = text.replace([' ', '\n', '\t'], "");
+                let log_loop = compact.contains("*=2")
+                    || compact.contains("/=2")
+                    || compact.contains("<<=1")
+                    || compact.contains(">>=1");
+                if log_loop {
+                    self.analysis.log_loops += 1;
+                }
+                self.analysis.evidence.push(DossierEvidence {
+                    kind: "source".to_string(),
+                    path: String::new(),
+                    line: self.line(node),
+                    detail: format!(
+                        "AST 循环节点 {}；嵌套深度 {}；{}",
+                        if kind == "enhanced_for_statement" {
+                            "enhanced-for"
+                        } else {
+                            kind
+                        },
+                        depth,
+                        if log_loop {
+                            "对数型步进"
+                        } else {
+                            "线性/未知步进"
+                        }
+                    ),
+                });
+                child_loop_depth = depth;
+            }
+            "if_statement" | "switch_expression" | "catch_clause" | "ternary_expression" => {
+                self.analysis.metrics.branches += 1;
+            }
+            "object_creation_expression" => {
+                self.analysis.metrics.allocation_sites += 1;
+                if loop_depth > 0 {
+                    self.analysis.allocations_in_loop += 1;
+                    self.analysis.metrics.allocations_in_loop += 1;
+                }
+                self.analysis.evidence.push(DossierEvidence {
+                    kind: "source".to_string(),
+                    path: String::new(),
+                    line: self.line(node),
+                    detail: if loop_depth > 0 {
+                        "AST 分配点在循环内".to_string()
+                    } else {
+                        "AST 分配点".to_string()
+                    },
+                });
+            }
+            "method_invocation" => {
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|name| self.text(name))
+                    .unwrap_or_default();
+                let text = self.text(node);
+                let lower = text.to_ascii_lowercase();
+                if name == self.method_name {
+                    self.analysis.metrics.recursive_calls += 1;
+                    self.analysis.evidence.push(DossierEvidence {
+                        kind: "source".to_string(),
+                        path: String::new(),
+                        line: self.line(node),
+                        detail: format!("AST 自调用 {name}（递归）"),
+                    });
+                }
+                if matches!(
+                    name.as_str(),
+                    "add" | "put" | "append" | "addAll" | "push" | "set"
+                ) {
+                    self.analysis.metrics.collection_writes += 1;
+                    if loop_depth > 0 {
+                        self.analysis.collection_writes_in_loop += 1;
+                    }
+                }
+                if matches!(name.as_str(), "collect" | "toList" | "StringBuilder") {
+                    self.analysis.metrics.allocation_sites += 1;
+                    if loop_depth > 0 {
+                        self.analysis.allocations_in_loop += 1;
+                        self.analysis.metrics.allocations_in_loop += 1;
+                    }
+                }
+                if is_db_call(&lower) {
+                    self.analysis.metrics.db_calls += 1;
+                    self.analysis.evidence.push(DossierEvidence {
+                        kind: "source".to_string(),
+                        path: String::new(),
+                        line: self.line(node),
+                        detail: format!("AST 调用 {} · DB/仓储候选", name),
+                    });
+                }
+                if is_io_call(&lower) {
+                    self.analysis.metrics.io_calls += 1;
+                    self.analysis.evidence.push(DossierEvidence {
+                        kind: "source".to_string(),
+                        path: String::new(),
+                        line: self.line(node),
+                        detail: format!("AST 调用 {} · IO/外部调用候选", name),
+                    });
+                }
+                if matches!(name.as_str(), "lock" | "tryLock") {
+                    self.analysis.metrics.locks += 1;
+                }
+            }
+            "synchronized_statement" => {
+                self.analysis.metrics.locks += 1;
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            self.walk(child, child_loop_depth);
+        }
+    }
+}
+
+fn analyze_source_lines(code: &str, method_name: &str, base_line: usize) -> Analysis {
     let mut analysis = Analysis::default();
     let mut brace_depth = 0usize;
     let mut active_loops = Vec::<usize>::new();
@@ -500,5 +742,47 @@ int walk(int n) {
         let time = estimate_time(&analysis);
         assert_eq!(time.class, "O(n)");
         assert_eq!(time.confidence, "low");
+    }
+
+    #[test]
+    fn ast_handles_loop_header_split_across_lines() {
+        let code = r#"
+void walk(int[] rows) {
+    for (
+        int i = 0;
+        i < rows.length;
+        i++
+    ) {
+        total += rows[i];
+    }
+}
+"#;
+        let analysis = analyze_source(code, "walk", 1);
+        assert_eq!(analysis.metrics.loops, 1, "{:?}", analysis.evidence);
+        assert!(
+            analysis
+                .evidence
+                .iter()
+                .any(|item| item.detail.contains("AST 循环节点"))
+        );
+    }
+
+    #[test]
+    fn ast_counts_branches_and_nested_loops() {
+        let code = r#"
+void walk(int n) {
+    for (int i = 0; i < n; i++) {
+        if (i > 0) {
+            for (int j = 0; j < n; j++) {
+                list.add(new Item());
+            }
+        }
+    }
+}
+"#;
+        let analysis = analyze_source(code, "walk", 1);
+        assert_eq!(analysis.metrics.max_loop_depth, 2);
+        assert!(analysis.metrics.branches >= 1);
+        assert_eq!(analysis.metrics.allocations_in_loop, 1);
     }
 }

@@ -4937,3 +4937,15 @@ body.diff-flow-resizing { cursor: row-resize; user-select: none; }
 .analyzer-card-row b { color: #27483a; font: 700 11.5px/1.4 var(--mono); text-align: right; overflow-wrap: anywhere; }
 .analyzer-note { margin-top: 10px; padding: 8px 10px; border-left: 2px solid #b8d3c4; background: #f7fbf8; color: #6d8275; font-size: 11px; line-height: 1.55; }
 @media (max-width: 1050px) { .analyzer-grid { grid-template-columns: 1fr; } }
+
+.review-performance-method.is-clickable { cursor: pointer; }
+.review-performance-method.is-clickable:hover { border-color: #9bc7b2; background: #fbfefc; }
+.review-performance-method.is-clickable:focus-visible { outline: 2px solid #5b9b7d; outline-offset: 2px; }
+.review-performance-method-link { margin-top: 4px; color: #2f7a5b; font-size: 10px; opacity: 0.85; }
+.review-diff-line.review-diff-target { background: #fff2bf; box-shadow: inset 3px 0 #d69e2e; }
+
+.commit-detail-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 8px 0 10px; color: #5a7164; font-size: 11.5px; }
+
+.review-performance-answer-title { margin-top: 7px; color: #2f5d49; font-size: 11px; font-weight: 700; }
+.review-performance-answer-text { margin-top: 2px; color: #4c6659; font-size: 11px; line-height: 1.5; }
+.review-performance-answer-items { margin: 3px 0 0; padding-left: 16px; color: #60766a; font-size: 10.5px; line-height: 1.5; }
