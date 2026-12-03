@@ -7560,6 +7560,136 @@ function reviewImpactConclusion(report: ReviewReport): { text: string; tone: str
   return { text: `${text.join("，")}。`, tone: coveragePartial ? "amber" : "green" };
 }
 
+
+const REVIEW_QUESTIONS: Array<{ id: string; no: number; title: string; action?: string }> = [
+  { id: "goal", no: 1, title: "代码目标是什么？" },
+  { id: "what_changed", no: 2, title: "改了什么？", action: "files" },
+  { id: "how_changed", no: 3, title: "怎么改的？", action: "files" },
+  { id: "why", no: 4, title: "为什么这么改？" },
+  { id: "impact", no: 5, title: "改了对哪些功能/入口有影响？", action: "impact" },
+  { id: "risk", no: 6, title: "改了会产生什么风险？", action: "risk" },
+  { id: "reasonableness", no: 7, title: "改动是否合理？" },
+  { id: "resources", no: 8, title: "占用资源是多少？" },
+  { id: "performance", no: 9, title: "性能指标大概是多少？", action: "performance" },
+  { id: "visual", no: 10, title: "使用图文结合并框住重点凸显" },
+];
+
+function reviewAnswerTone(status: string): { label: string; tone: string } {
+  if (status === "answered") return { label: "已回答", tone: "green" };
+  if (status === "partial") return { label: "部分", tone: "amber" };
+  return { label: "未知", tone: "blue" };
+}
+
+function scrollToReviewSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function renderReviewQuestionActions(answerId: string, action?: string): HTMLElement | null {
+  const row = el("div", "review-question-actions");
+  const add = (label: string, run: () => void) => {
+    const button = el("button", "btn btn-compact", label);
+    button.type = "button";
+    button.onclick = run;
+    row.append(button);
+  };
+  if (action === "files") add("查看文件差异", () => scrollToReviewSection("review-files"));
+  if (action === "impact") add("查看链路详情", () => {
+    setReviewTab("impact");
+    requestAnimationFrame(() => scrollToReviewSection("review-impact-summary"));
+  });
+  if (action === "risk") add("查看完整风险", () => scrollToReviewSection("review-risk"));
+  if (action === "performance") add("查看方法明细", () => scrollToReviewSection("review-performance"));
+  if (answerId === "visual") add("打开图文报告", () => {
+    const url = dossierReportUrl();
+    if (url) window.open(url, "_blank", "noopener");
+  });
+  return row.childElementCount ? row : null;
+}
+
+function renderReviewQuestions(): HTMLElement {
+  const section = el("section", "review-section review-summary-block review-questions");
+  section.id = "review-questions";
+  const head = el("div", "review-section-head");
+  head.append(
+    el("div", "review-section-title", "10 问审阅"),
+    badge("开发者视角", "blue"),
+    el("span", "review-section-note", "先看结论与证据状态；完整证据在下方对应区块"),
+  );
+  section.append(head);
+  if (state.reviewDossierLoading) {
+    section.append(el("div", "review-compact-hint", "正在加载变更档案的 10 个答案…"));
+    return section;
+  }
+  if (state.reviewDossierError) {
+    section.append(el("div", "review-compact-hint is-error", `10 问档案加载失败：${state.reviewDossierError}`));
+    return section;
+  }
+  const answers = state.reviewDossier?.answers || [];
+  if (!answers.length) {
+    section.append(el("div", "review-compact-hint", "当前变更还没有生成 10 问档案；文件差异和链路分析仍可在下方查看。"));
+    return section;
+  }
+  const byId = new Map(answers.map((answer) => [answer.id, answer]));
+  const grid = el("div", "review-question-grid");
+  for (const question of REVIEW_QUESTIONS) {
+    const answer = byId.get(question.id);
+    const status = reviewAnswerTone(answer?.status || "unknown");
+    const card = el("article", `review-question-card status-${answer?.status || "unknown"}`);
+    const top = el("div", "review-question-head");
+    top.append(
+      el("span", "review-question-no", `Q${question.no}`),
+      el("b", "review-question-title", question.title),
+      badge(status.label, status.tone),
+    );
+    card.append(top);
+    card.append(el("div", "review-question-text", answer?.text || "没有生成答案。"));
+    if (question.id === "resources" && answer) {
+      card.append(el("div", "review-question-caveat", "静态计数不是 CPU/峰值 RSS/GC 实测；运行资源未测量。"));
+    }
+    const action = renderReviewQuestionActions(question.id, question.action);
+    if (action) card.append(action);
+    if (question.id === "visual") {
+      card.classList.add("is-visual");
+      const url = dossierReportUrl();
+      if (url) {
+        const preview = document.createElement("iframe");
+        preview.className = "review-question-report-preview";
+        preview.src = url;
+        preview.loading = "lazy";
+        preview.title = "自包含 HTML/SVG 变更报告预览";
+        card.append(preview);
+      }
+    }
+    const items = answer?.items || [];
+    const evidence = answer?.evidence || [];
+    if (items.length || evidence.length) {
+      const details = el("details", "review-question-details");
+      const counts = [items.length ? `${items.length} 条明细` : "", evidence.length ? `${evidence.length} 条证据` : ""].filter(Boolean).join(" · ");
+      details.append(el("summary", "", `展开${counts ? ` · ${counts}` : ""}`));
+      if (items.length) {
+        const list = el("ul", "review-question-items");
+        for (const item of items.slice(0, 6)) list.append(el("li", "", item));
+        details.append(list);
+      }
+      for (const item of evidence.slice(0, 8)) {
+        if (item.path) {
+          const link = el("button", "review-evidence-link", `${item.kind} · ${item.detail}`);
+          link.type = "button";
+          link.title = `${item.path}:${item.line}`;
+          link.onclick = () => openReviewFile(item.path, item.line);
+          details.append(link);
+        } else {
+          details.append(el("div", "review-question-evidence", `${item.kind} · ${item.detail}`));
+        }
+      }
+      card.append(details);
+    }
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
+}
+
 function renderReviewConclusion(report: ReviewReport): HTMLElement {
   const section = el("section", "review-conclusion");
   const main = el("div", "review-conclusion-main");
@@ -7576,27 +7706,12 @@ function renderReviewConclusion(report: ReviewReport): HTMLElement {
   if (report.impact_coverage === "partial") flags.append(badge("链路未完全解析", "amber"));
   if (flags.childElementCount) main.append(flags);
   section.append(main);
-
-  const entries = reviewImpactEntries(report);
-  const risks = reviewCodeRisks(report);
-  const highRisks = risks.filter((risk) => risk.level === "high").length;
-  const stats = el("div", "review-conclusion-stats");
-  const stat = (value: string, label: string, hint: string, tone = "") => {
-    const item = el("div", `review-conclusion-stat ${tone}`.trim());
-    item.append(el("b", "", value), el("span", "", label), el("small", "", hint));
-    stats.append(item);
-  };
-  stat(String(report.summary.files), "变更文件", `+${fmt(report.summary.added)} / -${fmt(report.summary.deleted)}`, "fact");
-  stat(entries.length ? String(entries.length) : "未确认", "影响入口", entries.length
-    ? `直接 ${entries.filter((entry) => (entry.relation || "indirect") === "direct").length} · 间接 ${entries.filter((entry) => (entry.relation || "indirect") === "indirect").length}`
-    : "找到变更符号，但入口未确认", entries.length ? "infer" : "warn");
-  stat(String(risks.length), "代码风险", highRisks ? `${highRisks} 项高优先级` : risks.length ? "有代码证据" : "未发现可定位风险", risks.length ? "risk" : "");
-  section.append(stats);
   return section;
 }
 
 function renderReviewImpactCompact(report: ReviewReport): HTMLElement {
   const section = el("section", "review-section review-summary-block review-impact-compact");
+  section.id = "review-impact";
   const entries = reviewImpactEntries(report);
   const head = el("div", "review-section-head");
   head.append(el("div", "review-section-title", entries.length ? `影响范围 · ${entries.length} 个入口` : "影响范围 · 入口未确认"));
@@ -7783,9 +7898,6 @@ function renderReviewPerformance(): HTMLElement {
   if (aggregate.cfg_nodes) {
     evidence.append(el("span", "", `CFG 汇总：节点 ${aggregate.cfg_nodes} · 决策 ${aggregate.cfg_decisions} · 循环 ${aggregate.cfg_loops} · 圈复杂度 ${aggregate.cfg_cyclomatic}`));
   }
-  if (state.review) {
-    evidence.append(el("span", "", `测试 ${state.review.tests.length} · 风险 ${state.review.risks.length}`));
-  }
   if (evidence.childElementCount) section.append(evidence);
 
   if (annotations.length) {
@@ -7794,34 +7906,6 @@ function renderReviewPerformance(): HTMLElement {
     details.append(el("summary", "", `入口注解证据 · ${unique.length} 个（源码/字节码已标注）`));
     const chips = annotationChips(unique);
     if (chips) details.append(chips);
-    section.append(details);
-  }
-
-  const answers = state.reviewDossier?.answers || [];
-  const why = answers.find((answer) => answer.id === "why");
-  const reason = answers.find((answer) => answer.id === "reasonableness");
-  if (why || reason) {
-    const decision = reason?.text.match(/可合并性：(PASS|WARN|FAIL|UNKNOWN)/)?.[1];
-    if (decision) evidence.append(badge(`合理性 ${decision}`, decision === "FAIL" ? "red" : decision === "WARN" ? "amber" : "blue"));
-    if (why) {
-      const isDsh = why.text.includes("DSH 用户 prompt");
-      evidence.append(el("span", "", isDsh
-        ? "DSH prompt 已采集"
-        : `意图来源 ${why.status === "answered" ? "已确认" : why.status === "partial" ? "部分" : "未采集"}`));
-    }
-  }
-  if (why || reason) {
-    const details = el("details", "review-performance-annotations");
-    details.append(el("summary", "", `意图 / DSH prompt 与合理性证据 · ${why?.status || "unknown"} / ${reason?.status || "unknown"}`));
-    for (const answer of [why, reason].filter(Boolean) as DossierAnswer[]) {
-      details.append(el("div", "review-performance-answer-title", `${answer.id} · ${answer.status}`));
-      details.append(el("div", "review-performance-answer-text", answer.text));
-      if (answer.items.length) {
-        const list = el("ul", "review-performance-answer-items");
-        for (const item of answer.items.slice(0, 12)) list.append(el("li", "", item));
-        details.append(list);
-      }
-    }
     section.append(details);
   }
 
@@ -7853,6 +7937,7 @@ function renderReviewPerformance(): HTMLElement {
 
 function renderReviewRiskCompact(report: ReviewReport): HTMLElement {
   const section = el("section", "review-section review-summary-block review-risk-compact");
+  section.id = "review-risk";
   const risks = [...reviewCodeRisks(report)].sort((left, right) => {
     const rank = (level: string) => level === "high" ? 0 : level === "medium" ? 1 : level === "low" ? 2 : 3;
     return rank(left.level) - rank(right.level);
@@ -7891,31 +7976,6 @@ function renderReviewRiskCompact(report: ReviewReport): HTMLElement {
   details.append(el("summary", "", "查看完整风险、验证建议与关联测试"));
   details.append(renderReviewRiskVerification(report));
   section.append(details);
-  return section;
-}
-
-function renderReviewAgentCompact(report: ReviewReport): HTMLElement {
-  const section = el("section", "review-section review-summary-block review-agent-compact");
-  section.id = "review-agent-summary";
-  const turns = reviewExecutionTurns(report);
-  const head = el("div", "review-section-head");
-  head.append(
-    el("div", "review-section-title", "Agent 执行过程"),
-    badge(report.commit ? "未关联会话" : turns.length ? `${turns.length} 轮` : "无关联轮次", report.commit || !turns.length ? "amber" : "blue"),
-  );
-  section.append(head);
-  let text = "";
-  if (report.commit) {
-    text = "Git 提交未关联 Agent 会话；不展示工具调用或执行过程。";
-  } else if (report.session?.agent === "文件监听") {
-    text = "当前是文件监听视图，没有可归因的 Agent 轮次。";
-  } else if (!turns.length) {
-    text = "没有找到可关联的 DSH 轮次；执行过程不做推测。";
-  } else {
-    const latest = turns[0];
-    text = `已关联 ${turns.length} 轮，最近一轮修改 ${latest.summary.files} 个文件；详细工具调用在下方执行过程中。`;
-  }
-  section.append(el("div", "review-agent-line", text));
   return section;
 }
 
@@ -8461,14 +8521,15 @@ function renderReview() {
   }
 
   nodes.push(renderReviewConclusion(report));
+  nodes.push(renderReviewQuestions());
   nodes.push(renderReviewImpactCompact(report));
   nodes.push(renderReviewPerformance());
   nodes.push(renderReviewRiskCompact(report));
-  nodes.push(renderReviewAgentCompact(report));
   const limits = renderReviewLimitations(report, true);
   if (!limits.hidden) nodes.push(limits);
 
   const files = el("div", "review-section");
+  files.id = "review-files";
   const filesHead = el("div", "review-section-head");
   filesHead.append(el("div", "review-section-title", `文件差异 · ${report.files.length}`), el("span", "review-section-note", "点击文件查看 diff"));
   files.append(filesHead);
