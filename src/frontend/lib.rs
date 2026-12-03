@@ -4,9 +4,11 @@
 //! `crate::frontend::java` / `crate::frontend::review` 等调用路径稳定。
 
 pub mod code;
+pub mod dossier;
 pub mod project;
 pub mod reviews;
 
 pub use code::{java, jvm, jvm_exec, python};
+pub use dossier::ChangeDossier;
 pub use project::{activity, brief, catalog, cfg, interflow, runtime, schema, story};
 pub use reviews::{commit_review, flow, flowchart, impact, review};

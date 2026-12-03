@@ -31,6 +31,7 @@ use crate::frontend::activity;
 use crate::frontend::brief;
 use crate::frontend::catalog;
 use crate::frontend::cfg::CfgGraph;
+use crate::frontend::dossier;
 use crate::frontend::flow::FlowGraph;
 use crate::frontend::impact;
 use crate::frontend::java::{ChainEntry, ChainView};
@@ -169,6 +170,7 @@ pub fn router(state: AppState) -> Router {
             "/api/repositories/{id}/reviews/commit",
             get(get_commit_review),
         )
+        .route("/api/repositories/{id}/dossier", get(get_dossier))
         .route(
             "/api/repositories/{id}/reviews/commit/file",
             get(get_commit_review_file),
@@ -2311,6 +2313,13 @@ struct CommitReviewQuery {
 }
 
 #[derive(Debug, Deserialize)]
+struct DossierQuery {
+    sha: String,
+    #[serde(default)]
+    refresh: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 struct TurnReviewQuery {
     session_id: String,
     turn: i64,
@@ -2416,6 +2425,30 @@ struct CommitReviewFileQuery {
     path: String,
     #[serde(default)]
     refresh: Option<bool>,
+}
+
+async fn get_dossier(
+    State(state): State<AppState>,
+    AxumPath(repository_id): AxumPath<i64>,
+    Query(query): Query<DossierQuery>,
+) -> Result<Json<dossier::ChangeDossier>, ApiError> {
+    let repo = require_repo(&state, repository_id)?;
+    let root = repo.path.clone();
+    let sha = query.sha.clone();
+    let _refresh = query.refresh.unwrap_or(false);
+    let report = tokio::task::spawn_blocking(move || {
+        let mut report = crate::frontend::commit_review::report(Path::new(&root), &sha)?;
+        review::append_policy_risks(&mut report);
+        Ok::<_, anyhow::Error>(report)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+    let dossier = tokio::task::spawn_blocking(move || dossier::build(&repo, &report))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    Ok(Json(dossier))
 }
 
 async fn get_commit_review_file(
