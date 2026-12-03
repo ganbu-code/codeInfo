@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use tree_sitter::{Node, Parser};
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -105,6 +106,10 @@ pub struct JavaClass {
     pub methods: Vec<JavaMethod>,
     pub imports: HashMap<String, String>,
     pub wildcard_imports: Vec<String>,
+    /// 源码文件 mtime（Unix 毫秒）；测试构造的虚拟源码为 None。
+    pub modified: Option<u64>,
+    /// class 早于源码：本次没有合并字节码注解，避免幽灵入口。
+    pub bytecode_stale: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -130,6 +135,10 @@ pub struct EntryPolicy {
     /// rollbackFor 中声明的异常类，例如 `Exception`。
     pub rollback_for: Vec<String>,
     pub tenant_ignore: bool,
+    /// class 早于源码时为 true：字节码注解没有参与本次判定。
+    pub bytecode_stale: bool,
+    /// 字节码过期时的说明，供 Agent/界面展示。
+    pub bytecode_note: Option<String>,
     /// Controller 类和方法上的注解原文，供 Agent 二次判断。
     pub annotations: Vec<Annotation>,
 }
@@ -245,7 +254,8 @@ impl JavaProject {
             let Ok(source) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            for class in parse_java_file(file, &source) {
+            for mut class in parse_java_file(file, &source) {
+                class.modified = modified_millis(&path);
                 project.insert(class);
             }
         }
@@ -279,6 +289,10 @@ impl JavaProject {
             let Some(jvm_class) = jvm.class(&class.fqn) else {
                 continue;
             };
+            if class_bytecode_is_stale(class.modified, jvm_class.modified) {
+                class.bytecode_stale = true;
+                continue;
+            }
             merge_annotations(&mut class.annotations, &jvm_class.annotations);
             for field in &mut class.fields {
                 if let Some(jvm_field) = jvm_class
@@ -2311,6 +2325,8 @@ fn parse_class(
         methods: Vec::new(),
         imports: imports.0.clone(),
         wildcard_imports: imports.1.clone(),
+        modified: None,
+        bytecode_stale: false,
     };
     let (extends, implements) = relations(node, source, &class.kind);
     class.extends = extends;
@@ -2914,6 +2930,10 @@ fn entry_policy(class: &JavaClass, method: &JavaMethod) -> EntryPolicy {
         transaction_evidence,
         rollback_for,
         tenant_ignore,
+        bytecode_stale: class.bytecode_stale,
+        bytecode_note: class
+            .bytecode_stale
+            .then(|| "class 早于源码，未合并字节码注解；入口与鉴权结论仅基于源码".to_string()),
         annotations,
     }
 }
@@ -2944,6 +2964,18 @@ fn rollback_for_from_raw(raw: &str) -> Vec<String> {
         })
         .filter(|value| !value.is_empty())
         .collect()
+}
+
+fn modified_millis(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+}
+
+fn class_bytecode_is_stale(source: Option<u64>, bytecode: Option<u64>) -> bool {
+    matches!((source, bytecode), (Some(source), Some(bytecode)) if bytecode < source)
 }
 
 fn is_controller(class: &JavaClass) -> bool {
@@ -3796,6 +3828,98 @@ public class Demo {
             .find(|entry| entry.method == "hello")
             .expect("entry");
         assert_eq!(entry.path, "/api/hello");
+    }
+
+    #[test]
+    fn stale_class_does_not_create_ghost_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = r#"
+package demo;
+
+import java.lang.annotation.*;
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RestController {}
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RequestMapping {
+    String[] value() default {};
+}
+
+@RestController
+@RequestMapping("/api")
+public class Demo {
+    @RequestMapping("/hello")
+    public String hello() { return "ok"; }
+}
+"#;
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let source_path = dir.path().join("src/Demo.java");
+        std::fs::write(&source_path, source).unwrap();
+        let compiled = std::process::Command::new("javac")
+            .current_dir(dir.path())
+            .args(["-d", "classes", "src/Demo.java"])
+            .status();
+        let Ok(status) = compiled else {
+            eprintln!("skip: javac not available");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skip: javac failed");
+            return;
+        }
+
+        // 源码删除入口注解，但不重新编译；class 里仍有旧 @RequestMapping。
+        let updated = r#"
+package demo;
+
+import java.lang.annotation.*;
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RestController {}
+
+@Retention(RetentionPolicy.RUNTIME)
+@interface RequestMapping {
+    String[] value() default {};
+}
+
+@RestController
+public class Demo {
+    public String hello() { return "ok"; }
+}
+"#;
+        std::fs::write(&source_path, updated).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source_path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+
+        let project = JavaProject::from_paths(dir.path(), &["src/Demo.java".to_string()]);
+        let class = project.class("demo.Demo").expect("class");
+        assert!(class.bytecode_stale);
+        assert!(
+            !class
+                .annotations
+                .iter()
+                .any(|annotation| annotation.name == "RequestMapping")
+        );
+        let method = class
+            .methods
+            .iter()
+            .find(|method| method.name == "hello")
+            .expect("hello");
+        assert!(
+            !method
+                .annotations
+                .iter()
+                .any(|annotation| annotation.name == "RequestMapping")
+        );
+        assert!(
+            project.entries().is_empty(),
+            "源码已删除入口，旧 class 不能继续制造幽灵入口"
+        );
     }
 
     #[test]

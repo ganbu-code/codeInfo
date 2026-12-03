@@ -861,6 +861,7 @@ fn get_jvm_class(state: &AppState, arguments: &Value) -> Result<Value, String> {
             "class_file": class.class_file,
             "is_interface": class.is_interface,
             "is_test": class.class_file.contains("test-classes"),
+            "modified": class.modified,
             "super_name": class.super_name,
             "interfaces": class.interfaces,
             "annotations": class.annotations,

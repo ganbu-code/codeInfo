@@ -30,6 +30,8 @@ pub struct JvmClass {
     pub interfaces: Vec<String>,
     /// 相对于仓库根目录的 class 文件路径，例如 `module/target/classes/...class`。
     pub class_file: String,
+    /// class 文件 mtime（Unix 毫秒）；用于识别“class 早于源码”。
+    pub modified: Option<u64>,
     pub is_interface: bool,
     pub annotations: Vec<JvmAnnotation>,
     pub methods: Vec<JvmMethod>,
@@ -142,9 +144,14 @@ impl JvmProject {
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let Some(parsed) = build_class(&class, &relative) else {
+            let Some(mut parsed) = build_class(&class, &relative) else {
                 continue;
             };
+            parsed.modified = std::fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64);
             project.insert(parsed, relative.contains("test-classes"));
         }
         let project = Arc::new(project);
@@ -457,6 +464,7 @@ fn build_class(class: &cafebabe::ClassFile<'_>, class_file: &str) -> Option<JvmC
         super_name,
         interfaces,
         class_file: class_file.to_string(),
+        modified: None,
         is_interface: class.access_flags.contains(ClassAccessFlags::INTERFACE),
         annotations: annotations_from_attributes(&class.attributes),
         methods,
